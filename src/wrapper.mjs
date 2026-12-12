@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import {callerRuntime} from './runtime-selection.mjs';
 import {classifyRuntimeCommand} from './compatibility.mjs';
 import {settings,root} from './paths.mjs';
+import {L} from './localization.mjs';
+import {saveRejectedInput} from './rejected-input.mjs';
 import {checkRuntimeCompatibility,recordRuntimeStartupFailure} from './runtime-compatibility.mjs';
 import {integrationLog} from './diagnostic-log.mjs';
 import {nativeLaunchChannel,sendNativeLaunchPlan,inheritedRuntime} from './native-channel.mjs';
@@ -46,9 +48,10 @@ if(!enhanced){
   child.once('spawn',()=>integrationLog('wrapper.native_started',{childPid:child.pid,contextCeiling:!!ceiling?.version}));
   child.once('exit',(code,signal)=>integrationLog('wrapper.native_exit',{code,signal}));
   let peer,closed=false,bridge;
-  bridge=new Bridge(child,process.stdin,process.stdout,async thread=>peer?peer.call('updateThread',thread):{},async(id,model)=>{
-    await ensureDaemon();return request('forkBudget',{id,model,contextCeiling:!!ceiling?.version});
-  },{onContextOperation:value=>peer?.call('updateContextOperation',value),onContextHookResult:value=>peer?.call('confirmContextHook',value,1000),observeQuota:value=>peer?.call('observeQuota',value),resolveUsage:id=>peer?.call('localUsage',{id},30000),resolveCompensation:createCompensationResolver({automatic:true}),accountingWindowLimit:ceiling?.accountingWindowLimit,contextCeiling:ceiling?.version??null,contextCatalogRevision:ceiling?.version?2:null,nativeBudgetSupport:true,resolveNewChatBudget:process.env.CONTEXT_CONTROL_NEW_CHAT_DEFAULTS==='0'?null:async model=>{await ensureDaemon();return request('newChatBudget',{model,contextCeiling:!!ceiling?.version});}});
+  const budgetRequest=(op,params)=>request(op,params,1200);
+  bridge=new Bridge(child,process.stdin,process.stdout,async thread=>peer?peer.call('updateThread',thread,1200):{},async(id,model)=>{
+    return budgetRequest('forkBudget',{id,model,contextCeiling:!!ceiling?.version});
+  },{saveRejectedInput:(id,input)=>{const saved=saveRejectedInput(root,id,input);return saved?L(saved.partial?'未发送的文字和可恢复附件已保存在本机：{0}':'未发送的输入已保存在本机：{0}',saved.file):'';},onContextOperation:value=>peer?.call('updateContextOperation',value),onContextHookResult:value=>peer?.call('confirmContextHook',value,1000),authorizePressureRecovery:value=>peer?.call('authorizePressureRecovery',value,1000),reportPressureRecovery:value=>peer?.call('reportPressureRecovery',value,1000),reportContextCompaction:value=>peer?.call('reportContextCompaction',value,1000),observeQuota:value=>peer?.call('observeQuota',value),resolveUsage:id=>peer?.call('localUsage',{id},1200),resolveCompensation:createCompensationResolver({automatic:true}),accountingWindowLimit:ceiling?.accountingWindowLimit,contextCeiling:ceiling?.version??null,contextCatalogRevision:ceiling?.version?2:null,nativeBudgetSupport:true,resolveNewChatBudget:process.env.CONTEXT_CONTROL_NEW_CHAT_DEFAULTS==='0'?null:async model=>budgetRequest('newChatBudget',{model,contextCeiling:!!ceiling?.version})});
   async function attach(){
     if(closed)return;
     try{

@@ -12,10 +12,26 @@ import {prepareProjectSwitch} from './account-project-state.mjs';
 const safeName=value=>typeof value==='string'&&value.length<=40&&!/[\x00-\x1f\x7f]/.test(value);
 const fileBacked=text=>!/^\s*cli_auth_credentials_store\s*=\s*["'](?:keyring|ephemeral)["']/m.test((text||'').split(/^\s*\[/m)[0]);
 const savedProfile=(value,id)=>typeof id==='string'&&/^[a-f0-9]{32}$/.test(id)&&Object.hasOwn(value.profiles,id)?value.profiles[id]:null;
+function localLoginClaims(auth){
+  try{
+    const encoded=auth.tokens.id_token.split('.')[1];
+    if(!encoded||encoded.length>64*1024)return null;
+    const claims=JSON.parse(Buffer.from(encoded,'base64url').toString('utf8'));
+    const account=claims['https://api.openai.com/auth'];
+    return account&&typeof auth.tokens.account_id==='string'&&account.chatgpt_account_id===auth.tokens.account_id?{email:typeof claims.email==='string'?claims.email:null,account}:null;
+  }catch{return null;}
+}
+function subscriptionExpiry(claims){
+  const value=claims?.account?.chatgpt_subscription_active_until;
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T/.test(value))return null;
+  const at=Date.parse(value);
+  return Number.isFinite(at)?at:null;
+}
 export function credentialProfile(auth,account){
   if(account?.type!=='chatgpt'||typeof account.email!=='string'||!account.email||!auth?.tokens||typeof auth.tokens.account_id!=='string'||!auth.tokens.account_id||!['access_token','refresh_token','id_token'].every(k=>typeof auth.tokens[k]==='string'&&auth.tokens[k]))throw Error('请使用 ChatGPT 官方授权添加账号');
+  const claims=localLoginClaims(auth);
   const workspace=auth.tokens.account_id,id=crypto.createHash('sha256').update(JSON.stringify([account.email.toLowerCase(),workspace])).digest('hex').slice(0,32);
-  return {id,email:account.email.slice(0,160),workspace:workspace.slice(0,160),plan:typeof account.planType==='string'?account.planType.slice(0,80):null};
+  return {id,email:account.email.slice(0,160),workspace:workspace.slice(0,160),plan:typeof account.planType==='string'?account.planType.slice(0,80):null,subscriptionExpiresAt:claims?.email&&claims.email.toLowerCase()!==account.email.toLowerCase()?null:subscriptionExpiry(claims)};
 }
 export function fileStoreConfig(text){
   const boundary=text.search(/^\s*\[/m),head=boundary<0?text:text.slice(0,boundary),tail=boundary<0?'':text.slice(boundary);
@@ -33,8 +49,35 @@ export function createAccountSwitcher({home,codexHome,secrets=accountVault(home)
   function state(){return {profiles:metadata.profiles||[],activeId:metadata.activeId??null,restartRequired:metadata.restartRequired===true,busy,canCopyLoginLink:!!authorizationURL,job:job?{status:job.status,error:job.error??null}:null};}
   const persist=()=>atomicJSON(metadataFile,metadata);
   function vault(){const value=secrets.get();return {version:1,profiles:{},...value};}
-  function saveProfile(value,auth,account,name){const profile=credentialProfile(auth,account),previous=value.profiles[profile.id];if(!previous&&Object.keys(value.profiles).length>=20)throw Error('最多保存 20 个登录账号');value.profiles[profile.id]={...previous,...profile,name:name??previous?.name??'',auth,updatedAt:now()};return value.profiles[profile.id];}
-  function saveVault(value){secrets.set(value);metadata.profiles=Object.values(value.profiles).map(({auth,...p})=>p);persist();}
+  function saveProfile(value,auth,account,name){
+    const profile=credentialProfile(auth,account),previous=value.profiles[profile.id];
+    value.profiles[profile.id]={...previous,...profile,name:name??previous?.name??'',auth,updatedAt:now()};
+    return value.profiles[profile.id];
+  }
+  let currentProfileCache=null,legacyExpiry=null;
+  function quotaProfiles(){
+    let current=null;
+    try{
+      const authStamp=fs.statSync(authFile),configStamp=fs.statSync(configFile,{throwIfNoEntry:false});
+      const stamp=[authStamp.ino,authStamp.size,authStamp.mtimeMs,configStamp?.ino,configStamp?.size,configStamp?.mtimeMs].join(':');
+      if(currentProfileCache?.stamp!==stamp){
+        let profile=null;
+        if(fileBacked(configStamp?fs.readFileSync(configFile,'utf8'):'')){
+          const auth=JSON.parse(fs.readFileSync(authFile,'utf8')),claims=localLoginClaims(auth);
+          if(auth.auth_mode==='chatgpt'&&claims?.email)profile=credentialProfile(auth,{type:'chatgpt',email:claims.email,planType:claims.account.chatgpt_plan_type});
+        }
+        currentProfileCache={stamp,profile};
+      }
+      current=currentProfileCache.profile;
+    }catch{currentProfileCache=null;}
+    const profiles=metadata.profiles||[];
+    if(!legacyExpiry&&profiles.some(profile=>!Object.hasOwn(profile,'subscriptionExpiresAt'))){
+      try{legacyExpiry=new Map(Object.values(vault().profiles).map(profile=>[profile.id,subscriptionExpiry(localLoginClaims(profile.auth))]));}
+      catch{legacyExpiry=new Map();}
+    }
+    return {current,profiles:profiles.map(profile=>({...profile,subscriptionExpiresAt:profile.subscriptionExpiresAt??legacyExpiry?.get(profile.id)??null}))};
+  }
+  function saveVault(value){legacyExpiry=null;secrets.set(value);metadata.profiles=Object.values(value.profiles).map(({auth,...p})=>p);persist();}
   function staging(){secure(directory);const folder=fs.mkdtempSync(path.join(directory,'login-'));secure(folder);return folder;}
   function cleanup(folder){if(path.dirname(path.resolve(folder))!==path.resolve(directory))throw Error('Invalid login directory');
     // Native initialization may install read-only Git/plugin files. Clear only
@@ -119,6 +162,6 @@ export function createAccountSwitcher({home,codexHome,secrets=accountVault(home)
       return state();
     },true,async()=>{if(!savedProfile(vault(),params.id))throw Error('找不到已授权账号');if(params.force===true||context.automatic===true)await prepareSwitch(context);},context);
   }
-  return {state,command,inspect,opened(id){if(id&&metadata.activeId===id){metadata.restartRequired=false;persist();}},close(){closed=true;authorizationURL=null;client?.close();}};
+  return {state,quotaProfiles,command,inspect,opened(id){if(id&&metadata.activeId===id){metadata.restartRequired=false;persist();}},close(){closed=true;authorizationURL=null;client?.close();}};
 }
 function atomicText(file,text){durableWrite(file,text);}

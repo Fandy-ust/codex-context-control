@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {root,codexHome,readJSON,atomicJSON,settings} from './paths.mjs';
 import {editOwnedHooks} from './hooks.mjs';
 import {contextSnapshot} from './core/context-snapshot.mjs';
 import {queueCLIPath} from './cli-launcher.mjs';
 import {normalizeReminderConfig,renderReminderText,CONTEXT_REMINDER_FIELDS,contextRemindersEnabledFor} from './core/context-reminder-config.mjs';
+import {CONTEXT_ADJUSTMENT_GUIDANCE} from './core/context-adjustment-guidance.mjs';
 import {CONTEXT_REMINDER_STATUS,reminderDigest} from './context-hook-receipt.mjs';
 
 export const CONTEXT_REMINDER_EVENTS=['UserPromptSubmit','PostToolUse','PostCompact'];
@@ -22,7 +23,7 @@ export function contextReminderCommand({home=root,node=settings().node||process.
   return platform==='win32'?'& '+command:command;
 }
 
-// Hooks are informational only: no new turns, budget changes or compactions.
+// Hooks return text only. Runtime protection is authorized separately.
 export function createContextReminders({home=root,codex=codexHome,command=()=>contextReminderCommand({home}),now=Date.now}={}){
   const file=path.join(home,'context-reminders.json'),hooksFile=path.join(codex,'hooks.json');
   const logFile=path.join(home,'context-management-log.json');
@@ -41,6 +42,17 @@ export function createContextReminders({home=root,codex=codexHome,command=()=>co
     const entries=logEntries();entries.push({id:randomUUID(),chatId,...event,at:now()});if(entries.length>500)entries.shift();
     scheduleLogSave();
   }
+  function recordCompaction(chatId,event){
+    const {nativeTrigger,itemId,turnId}=event;
+    const entries=logEntries(),time=now();
+    if(itemId&&entries.some(entry=>entry.kind==='native-compaction'&&entry.chatId===chatId&&entry.itemId===itemId))return;
+    // The runtime item and PostCompact can reach the daemon in either order.
+    // Pair each piece of evidence once, even with multiple compactions in a turn.
+    const match=entries.find(entry=>entry.kind==='native-compaction'&&entry.chatId===chatId&&entry.turnId===turnId&&
+      time-entry.at<=120000&&(nativeTrigger?!entry.nativeTrigger&&entry.itemId:entry.nativeTrigger&&!entry.itemId));
+    if(match){Object.assign(match,event);scheduleLogSave();}
+    else logEvent(chatId,{...event,kind:'native-compaction'});
+  }
   function scheduleLogSave(){
     if(!saveTimer){saveTimer=setTimeout(flushLog,1000);saveTimer.unref();}
   }
@@ -52,10 +64,20 @@ export function createContextReminders({home=root,codex=codexHome,command=()=>co
       entry.hookEvent===event&&entry.delivery==='returned'&&digests.includes(entry.digest));
     if(match){match.delivery='accepted';scheduleLogSave();}
   }
-  const read=()=>readJSON(file,{});
+  const read=()=>{
+    const saved=readJSON(file,{});
+    const prompt=saved.config?.prompt;
+    // An unchanged 0.28.13 stock prompt can follow the new default. A user's
+    // edited prompt, template and cadence do not participate in the migration.
+    if(typeof prompt==='string'&&createHash('sha256').update(prompt).digest('hex')==='7e6b71152cd1590ea1c23ac06bd60d7e7a7123d78216c9b651e7bfe5c544a01f'){
+      saved.config={...saved.config,prompt:CONTEXT_ADJUSTMENT_GUIDANCE};
+    }
+    return saved;
+  };
   const enabled=()=>read().enabled===true;
   const scope=saved=>({enabled:saved.enabled===true,allChats:saved.allChats===true,
     enabledChatIds:Array.isArray(saved.enabledChatIds)?saved.enabledChatIds:[],excludedChatIds:Array.isArray(saved.excludedChatIds)?saved.excludedChatIds:[]});
+  const enabledFor=id=>contextRemindersEnabledFor(scope(read()),id);
   const freshNotification=event=>now()-event.at<=60000;
   function status(){const saved=read(),on=saved.enabled===true;return {...scope(saved),operationNotifications:saved.operationNotifications===true,hasOperationNotifications:saved.operationNotifications===true&&notifications.some(freshNotification),config:normalizeReminderConfig(saved.config),revision:saved.revision??0,placeholders:CONTEXT_REMINDER_FIELDS,lastHookAt,lastReminderAt,reminderCount,error,
     phase:!on?'disabled':error?'error':lastHookAt?'receiving_hooks':'awaiting_hook',
@@ -155,15 +177,22 @@ export function createContextReminders({home=root,codex=codexHome,command=()=>co
     const values=Object.fromEntries(Object.entries(numeric).flatMap(([key,value])=>[[key,Number.isSafeInteger(value)?value.toLocaleString('en-US'):'unknown'],[key+'_raw',Number.isSafeInteger(value)?String(value):'null']]));
     Object.assign(values,{pressure,observation_status:afterCompact?'invalidated by compaction; await a new usage observation':fresh?'recent observation; not an exact current input count':'stale or unavailable',observation_time:thread.usageObservedAt?new Date(thread.usageObservedAt).toISOString():'unknown',budget_status:!snap.requested?'none':snap.loaded.confirmed&&snap.requested.revision===snap.loaded.revision?'confirmed':'not confirmed',cli_path:queueCLIPath(home),chat_id:thread.id});
     const planner=includePrompt?renderReminderText(config.prompt,values):null,statusText=renderReminderText(config.template,values);
-    return {text:statusText+(planner==null?'':'\n\n'+planner),planner,used,pressure,budget:JSON.stringify([snap.loaded,snap.requested])};
+    const threshold=thread.loadedCompactionThreshold??(thread.compensation?.status==='waiting'?null:snap.loaded.compact);
+    const percent=fresh&&Number.isSafeInteger(used)&&Number.isSafeInteger(threshold)&&threshold>0?Math.floor(100*used/threshold):null;
+    return {text:statusText+(planner==null?'':'\n\n'+planner),statusText,planner,used,pressure,percent,budget:JSON.stringify([snap.loaded,snap.requested]),cycle:JSON.stringify([thread.model,snap.loaded.revision,threshold,Math.max(invalidatedAt,thread.usageInvalidatedAt??0)])};
   }
   function hook(event,thread){
     const saved=read();
     if(!CONTEXT_REMINDER_EVENTS.includes(event.hook_event_name)||!thread?.connected||!contextRemindersEnabledFor(scope(saved),thread.id)||thread.ambiguous||thread.ephemeral||thread.canAcceptDirectInput===false)return {};
     // Subagent events may carry the parent's session_id. Never use parent data
     // for another agent, another turn or a changed model.
-    if(event.session_id!==thread.id||event.agent_id&&event.agent_id!==thread.id||event.turn_id&&event.turn_id!==thread.turnId||event.model&&event.model!==thread.model)return {};
-    const time=now(),kind=event.hook_event_name;lastHookAt=time;
+    if(event.session_id!==thread.id||event.agent_id&&event.agent_id!==thread.id||event.model&&event.model!==thread.model)return {};
+    const kind=event.hook_event_name;
+    if(kind==='PostCompact'&&typeof event.turn_id==='string'&&event.turn_id.length<=180&&event.turn_id&&['auto','manual'].includes(event.trigger)){
+      recordCompaction(thread.id,{turnId:event.turn_id,nativeTrigger:event.trigger});
+    }
+    if(event.turn_id&&event.turn_id!==thread.turnId)return {};
+    const time=now();lastHookAt=time;
     const last=chats.get(thread.id),previous=last?.turnId===thread.turnId?last:null;
     const invalidatedAt=kind==='PostCompact'?time:last?.invalidatedAt??0;
     const config=normalizeReminderConfig(saved.config),frequency=config.frequency;
@@ -172,10 +201,12 @@ export function createContextReminders({home=root,codex=codexHome,command=()=>co
     const includePrompt=!last||kind==='PostCompact'||kind==='UserPromptSubmit'&&!continuation&&previous?.promptTurnId!==thread.turnId;
     const rendered=notice(config,thread,time,kind==='PostCompact',invalidatedAt,includePrompt),{used,pressure,budget}=rendered;
     if(previous&&event.tool_use_id&&previous.seen.includes(event.tool_use_id))return {};
+    const floor=last?.cycle===rendered.cycle?last.milestone??0:0;
+    const milestone=[90,85,75].find(mark=>mark<=rendered.percent&&mark>floor)??null;
     const calls=(previous?.calls??0)+1;
     const changed=previous?.budget!==budget||previous?.pressure!==pressure;
     const elapsed=time-(previous?.sentAt??0),growth=Number.isSafeInteger(used)&&Number.isSafeInteger(previous?.used)?used-previous.used:0;
-    const trigger=kind!=='PostToolUse'?kind:!previous?'first':previous.forceReminder?'settings':
+    const trigger=milestone?'milestone':kind!=='PostToolUse'?kind:!previous?'first':previous.forceReminder?'settings':
       elapsed>=frequency.minIntervalSeconds*1000&&changed?'state':
       elapsed>=frequency.intervalSeconds*1000&&frequency.growthTokens>0&&growth>=frequency.growthTokens?'growth':
       elapsed>=frequency.intervalSeconds*1000&&calls>=frequency.toolCalls?'calls':
@@ -183,14 +214,21 @@ export function createContextReminders({home=root,codex=codexHome,command=()=>co
     const seen=[...(previous?.seen??[]),...(event.tool_use_id?[event.tool_use_id]:[])].slice(-64);
     if(!trigger){chats.set(thread.id,{...previous,calls,seen});return {};}
     if(chats.size>=128&&!chats.has(thread.id))chats.delete(chats.keys().next().value);
-    chats.set(thread.id,{turnId:thread.turnId,calls:0,seen,sentAt:time,used,budget,pressure,invalidatedAt,promptTurnId:includePrompt?thread.turnId:previous?.promptTurnId});
+    chats.set(thread.id,{turnId:thread.turnId,calls:0,seen,sentAt:time,used,budget,pressure,invalidatedAt,cycle:rendered.cycle,milestone:milestone??floor,promptTurnId:includePrompt?thread.turnId:previous?.promptTurnId});
     lastReminderAt=time;reminderCount++;
-    const auditEvent={kind:'reminder',used,includePrompt,trigger,...(trigger==='growth'?{growth}:{})};
-    logEvent(thread.id,{...auditEvent,delivery:'returned',turnId:thread.turnId,hookEvent:kind,digest:reminderDigest(rendered.text),
+    const nextStep=milestone===90?'Finish if you can. Otherwise save a short checkpoint now. Keep the next request small. At a safe boundary, use Context Manager to preflight the smallest useful expansion if the remaining work needs this history.':
+      milestone===85?'Make the next step small. Keep evidence in files and plan a safe checkpoint.':
+      milestone===75?'Limit upcoming tool output and leave room to verify the result.':
+      'Recheck the remaining work, keep tool output focused, and preserve evidence needed to finish.';
+    const nudge=milestone?`Reached ${milestone}% of the loaded automatic compaction threshold (${rendered.percent}% observed). ${nextStep}`:nextStep;
+    const text=rendered.statusText+'\n\nNext step: '+nudge+(rendered.planner==null?'':'\n\n'+rendered.planner);
+    const auditEvent={kind:'reminder',used,includePrompt,trigger,...(milestone?{milestone,percent:rendered.percent}:{}),...(trigger==='growth'?{growth}:{})};
+    logEvent(thread.id,{...auditEvent,delivery:'returned',turnId:thread.turnId,hookEvent:kind,digest:reminderDigest(text),
       ...(includePrompt?{planner:rendered.planner.slice(0,16000),plannerTruncated:rendered.planner.length>16000}:{} )});
     queueNotification(saved,auditEvent);
-    return {hookSpecificOutput:{hookEventName:kind,additionalContext:rendered.text}};
+    return {hookSpecificOutput:{hookEventName:kind,additionalContext:text}};
   }
-  return {enabled,status,setEnabled,setAllChats,setChatEnabled,setOperationNotifications,notifyOperation,takeOperationNotifications,
+  return {enabled,enabledFor,status,setEnabled,setAllChats,setChatEnabled,setOperationNotifications,notifyOperation,takeOperationNotifications,recordProtection:(id,event)=>logEvent(id,{...event,kind:'protection'}),
+    recordCompaction,
     log:id=>logEntries().filter(entry=>entry.chatId===id).slice(-50).reverse().map(({digest,...entry})=>entry),flushLog,reconcile,configure,preview,defaults:()=>({config:normalizeReminderConfig()}),hook,confirmHook};
 }

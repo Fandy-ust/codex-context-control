@@ -20,7 +20,7 @@ struct AccountSwitcherView:View {
     @State private var pending:SavedLogin?
     private var disabled:Bool{busy || state?.busy==true}
     var body:some View {
-        VStack(alignment:.leading,spacing:14){
+        LazyVStack(alignment:.leading,spacing:14){
             Text(L("账号切换")).font(.headline)
             Text(L("点击切换将自动暂停所有队列、关闭 Codex 和 CLI 会话，切换账号后重新打开 Codex。")).font(.caption).foregroundStyle(.secondary)
             TextField(L("账号简称（可选）"),text:$name)
@@ -35,6 +35,7 @@ struct AccountSwitcherView:View {
             if let feedback{Text(L(feedback)).font(.caption).foregroundStyle(.orange)}
             if let job=state?.job{Text(L(job.error ?? jobMessage(job.status))).font(.caption).foregroundStyle(.secondary)}
             if state?.restartRequired==true{Text(L("账号已切换，请重新打开 Codex")).font(.caption)}
+            if let state{Text(L("已保存的登录（{0}）",state.profiles.count)).font(.subheadline).fontWeight(.semibold)}
             ForEach(state?.profiles ?? []){profile in
                 VStack(alignment:.leading,spacing:8){
                     HStack(alignment:.center,spacing:16){

@@ -21,7 +21,9 @@ try{
     if(['UserPromptSubmit','PostToolUse','PostCompact'].includes(event.hook_event_name)&&typeof event.session_id==='string'){
       const {request}=await import('./ipc.mjs');
       // Do not forward prompts, tool arguments, output or transcript paths.
-      output=await request('contextReminderHook',Object.fromEntries(['hook_event_name','session_id','turn_id','model','agent_id','tool_use_id'].filter(key=>typeof event[key]==='string'&&event[key].length<=256).map(key=>[key,event[key]])),700);
+      const metadata=Object.fromEntries(['hook_event_name','session_id','turn_id','model','agent_id','tool_use_id'].filter(key=>typeof event[key]==='string'&&event[key].length<=256).map(key=>[key,event[key]]));
+      if(event.hook_event_name==='PostCompact'&&['auto','manual'].includes(event.trigger))metadata.trigger=event.trigger;
+      output=await request('contextReminderHook',metadata,700);
     }
   }
 }catch{/* Disabled, unavailable, untrusted and failed hooks never block work. */}

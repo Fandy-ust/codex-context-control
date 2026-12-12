@@ -36,7 +36,7 @@ test('installed native Codex discovers all reminder hooks without trust bypass o
   }
 });
 
-test('native Codex sends the planner and status to the model after UserPromptSubmit',{skip:!fs.existsSync(binary),timeout:25000},async()=>{
+for(const trust of ['modified','trusted'])test(`native Codex model input with ${trust} context reminder hooks`,{skip:!fs.existsSync(binary),timeout:25000},async()=>{
   const temp=fs.mkdtempSync(path.join(os.tmpdir(),'cm native hook-')),home=path.join(temp,'control'),codex=path.join(temp,'codex');
   fs.mkdirSync(home);fs.mkdirSync(codex);
   const fixture=await fixtureServer();
@@ -46,7 +46,9 @@ test('native Codex sends the planner and status to the model after UserPromptSub
   const env={...process.env,CODEX_HOME:codex,CONTEXT_CONTROL_HOME:home,CONTEXT_CONTROL_CODEX_HOME:codex,CONTEXT_CONTROL_REAL_CODEX:binary,CONTEXT_CONTROL_NEW_CHAT_DEFAULTS:'0'};
   const manager=createContextReminders({home,codex,command:()=>contextReminderCommand({home,node:process.execPath})});
   manager.setEnabled(true);manager.setAllChats(true);
-  const child=spawn(process.execPath,[fileURLToPath(new URL('../src/wrapper.mjs',import.meta.url)),'app-server','--listen','stdio://'],{env,cwd:temp,windowsHide:true,stdio:['pipe','pipe','pipe']});
+  // The wrapper's children inherit its process directory. Windows can keep
+  // that directory locked during cleanup, so set the fixture cwd per thread.
+  const child=spawn(process.execPath,[fileURLToPath(new URL('../src/wrapper.mjs',import.meta.url)),'app-server','--listen','stdio://'],{env,cwd:os.tmpdir(),windowsHide:true,stdio:['pipe','pipe','pipe']});
   let serial=0,errors='';const pending=new Map(),events=[];child.stderr.on('data',value=>errors+=value);
   const lines=readline.createInterface({input:child.stdout});lines.on('line',line=>{const message=JSON.parse(line),p=pending.get(message.id);if(p){pending.delete(message.id);clearTimeout(p.timer);message.error?p.reject(Error(JSON.stringify(message.error))):p.resolve(message.result);}if(message.method)events.push(message);});
   const call=(method,params)=>new Promise((resolve,reject)=>{const id=++serial,timer=setTimeout(()=>reject(Error(method+' timed out: '+errors.slice(-1000))),7000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({id,method,params})+'\n');});
@@ -54,9 +56,14 @@ test('native Codex sends the planner and status to the model after UserPromptSub
     await call('initialize',{clientInfo:{name:'context_reminder_delivery_test',version:'1'},capabilities:{experimentalApi:true}});child.stdin.write('{"method":"initialized"}\n');
     const list=async()=> (await call('hooks/list',{cwds:[temp]})).data[0].hooks;
     const own=await list();assert.equal(own.length,3);
-    // Trust only the generated hooks, in this temporary Codex home.
-    for(const hook of own)fs.appendFileSync(path.join(codex,'config.toml'),`\n[hooks.state.${JSON.stringify(hook.key)}]\ntrusted_hash = ${JSON.stringify(hook.currentHash)}\n`);
-    assert.ok((await list()).every(h=>h.trustStatus==='trusted'));
+    assert.ok(own.every(h=>h.trustStatus==='untrusted'));
+    // Reproduce a stale review after an upgrade and a review of the current
+    // definition. Only write trust records in this temporary Codex home.
+    for(const hook of own){
+      const hash=trust==='trusted'?hook.currentHash:hook.currentHash.replace(/.$/,last=>last==='0'?'1':'0');
+      fs.appendFileSync(path.join(codex,'config.toml'),`\n[hooks.state.${JSON.stringify(hook.key)}]\ntrusted_hash = ${JSON.stringify(hash)}\n`);
+    }
+    assert.ok((await list()).every(h=>h.trustStatus===trust));
     const threadId=(await call('thread/start',{model:'context-fixture',cwd:temp,approvalPolicy:'never',sandbox:'read-only'})).thread.id;
     let stateBefore,connection;
     for(let n=0;n<100;n++){
@@ -67,10 +74,17 @@ test('native Codex sends the planner and status to the model after UserPromptSub
       await new Promise(r=>setTimeout(r,50));
     }
     assert.ok(stateBefore?.threads?.some(t=>t.id===threadId&&t.connected),'fixture chat must attach to the controller');
-    await call('turn/start',{threadId,input:[{type:'text',text:'Say hello.'}]});
-    for(let n=0;n<150&&!events.some(m=>m.method==='turn/completed');n++)await new Promise(r=>setTimeout(r,50));
+    const {turn}=await call('turn/start',{threadId,input:[{type:'text',text:'Say hello.'}]});
+    const completedTurn=()=>events.find(m=>m.method==='turn/completed'&&m.params.turn.id===turn.id)?.params.turn;
+    for(let n=0;n<150&&!completedTurn();n++)await new Promise(r=>setTimeout(r,50));
+    assert.equal(completedTurn()?.status,'completed',errors.slice(-1000));
+    assert.ok(fixture.requests.length>0,'the turn must reach the model endpoint');
     const developer=fixture.requests.flatMap(req=>req.input??[]).filter(item=>item.role==='developer');
     const hooks=events.filter(m=>m.method.startsWith('hook/'));
+    if(trust==='modified'){
+      assert.doesNotMatch(JSON.stringify(developer),/Context Planner|Context Manager status/);
+      return;
+    }
     assert.ok(JSON.stringify(developer).includes('Context Planner'),JSON.stringify({hooks,errors:errors.slice(-1500),requests:fixture.requests.length}));
     assert.match(JSON.stringify(developer),/Context Manager status/);
     const context=hooks.find(m=>m.method==='hook/completed')?.params.run.entries.find(e=>e.kind==='context')?.text;

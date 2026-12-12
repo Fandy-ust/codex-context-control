@@ -7,8 +7,18 @@ struct TokenCostCalendar:Decodable {
         var id:String {date+":"+String(hour ?? -1)}
         var label:String {date+(hour.map{String(format:" %02d:00",$0)} ?? "")}
     }
-    let today:String;let selectedDate:String?;let customRange:Bool?;let daily:[Entry];let hourly:[Entry];let monthly:[Entry]
+    let today:String;let selectedDate:String?;let period:String?;let customRange:Bool?;let daily:[Entry];let hourly:[Entry];let monthly:[Entry]
 }
+private func costStartDate(_ period:String, endingOn date:Date, calendar:Calendar = .current)->Date {
+    let day=calendar.startOfDay(for:date)
+    switch period {
+    case "week": return calendar.date(byAdding:.day,value:-6,to:day) ?? day
+    case "month": return calendar.date(byAdding:.month,value:-1,to:day) ?? day
+    case "year": return calendar.date(byAdding:.day,value:-364,to:day) ?? day
+    default: return day
+    }
+}
+
 private struct AnalyticsHoverCard:View {
     let title:String;let items:[String]
     var body:some View {
@@ -26,6 +36,7 @@ private struct AnalyticsHoverCard:View {
 private struct CompactQuotaDateRange:View {
     @Binding var start:Date;@Binding var end:Date
     let onApply:()->Void;let onReset:()->Void
+    var validateEveryEdit=false
     var body:some View {
         HStack(spacing:6){
             Spacer(minLength:0)
@@ -35,16 +46,22 @@ private struct CompactQuotaDateRange:View {
             Button(action:onReset){Image(systemName:"arrow.uturn.backward")}.buttonStyle(.borderless).help(L("清除范围"))
         }.font(.caption2).controlSize(.small)
     }
-    private func applyIfValid(){if end>start && end.timeIntervalSince(start)<=366*86400{onApply()}}
+    private func applyIfValid(){if validateEveryEdit || (end>start && end.timeIntervalSince(start)<=366*86400){onApply()}}
 }
 private struct TokenCostCalendarView:View {
     let calendar:TokenCostCalendar
     @Binding var period:String;@Binding var mode:String
-    @Binding var date:Date;@Binding var start:Date;@Binding var end:Date
-    var onDate:()->Void;var onApply:()->Void;var onReset:()->Void
+    @Binding var start:Date;@Binding var end:Date
+    let rangeError:Bool
+    var onApply:()->Void;var onReset:()->Void
     @State private var hovered:TokenCostCalendar.Entry?
     @State private var pointer:CGPoint?
     private var values:[TokenCostCalendar.Entry] {
+        if let reportedPeriod=calendar.period {
+            guard reportedPeriod==period else{return []}
+            if period=="day"{return calendar.hourly}
+            return mode=="line" && period=="year" ? calendar.monthly:calendar.daily
+        }
         if period=="day"{return calendar.hourly}
         if calendar.customRange==true && period != "day"{return mode=="line" && period=="year" ? calendar.monthly:calendar.daily}
         if period=="week"{return Array(calendar.daily.suffix(7))}
@@ -63,12 +80,26 @@ private struct TokenCostCalendarView:View {
             Group {
                 if mode=="line" {if values.contains(where:{$0.priced>0}){costLine.frame(height:210)}else{Text(L("暂无可计价记录")).foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:210)}}
                 else if period=="year" {
-                    ScrollView(.horizontal){LazyHGrid(rows:Array(repeating:GridItem(.fixed(12),spacing:4),count:7),spacing:4){ForEach(0..<offset,id:\.self){_ in Color.clear.frame(width:12,height:12)};ForEach(values){p in cell(p).frame(width:12,height:12)}}.padding(.vertical,4)}
-                }else{LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:period=="week" ? 7:period=="month" ? 7:12),spacing:4){ForEach(values){p in cell(p).frame(height:40).overlay(Text(period=="day" ? String(p.hour ?? 0):String(p.date.suffix(5))).font(.caption).allowsHitTesting(false))}}}
+                    ScrollView(.horizontal){LazyHGrid(rows:Array(repeating:GridItem(.fixed(14),spacing:4),count:7),spacing:4){ForEach(0..<offset,id:\.self){_ in Color.clear.frame(width:14,height:14)};ForEach(values){p in cell(p).frame(width:14,height:14)}}.padding(.vertical,4)}
+                }else{
+                    let size:CGFloat=period=="day" ? 40:48
+                    ScrollView(.horizontal){
+                        LazyVGrid(columns:Array(repeating:GridItem(.fixed(size),spacing:4),count:period=="day" ? 12:7),alignment:.leading,spacing:4){
+                            ForEach(values){p in
+                                cell(p).frame(width:size,height:size)
+                                    .overlay(Text(period=="day" ? String(p.hour ?? 0):String(p.date.suffix(5))).font(.caption).allowsHitTesting(false))
+                            }
+                        }
+                    }
+                }
             }.onContinuousHover{phase in switch phase{case .active(let p):pointer=p;case .ended:pointer=nil;hovered=nil}}
                 .overlay(alignment:.topLeading){if let p=hovered{AnalyticsHoverCard(title:p.label,items:[L("估算费用")+": "+money(p.usd)+" USD","Token: "+quotaNumber(p.tokens),L("请求数")+": \(p.requests)",L("无法计价")+": \(p.unpriced)"]).offset(x:(pointer?.x ?? 0)+14,y:(pointer?.y ?? 0)+14).allowsHitTesting(false)}}
-            HStack{Text(values.first?.label ?? "");Spacer();Text(L(calendar.customRange==true ? "按所选范围汇总":mode=="line" ? period=="year" ? "最近 12 个月，按月汇总":"每个点表示该时段的 API 估算费用":"颜色越深，估算费用越高"));Spacer();Text(values.last?.label ?? "")}.font(.caption2).foregroundStyle(.secondary)
-            CompactQuotaDateRange(start:$start,end:$end,onApply:onApply,onReset:onReset)
+            HStack{Text(values.first?.label ?? "");Spacer();Text(L(calendar.customRange==true ? "按所选范围汇总":mode=="line" ? period=="year" ? "按月汇总":"每个点表示该时段的 API 估算费用":"颜色越深，估算费用越高"));Spacer();Text(values.last?.label ?? "")}.font(.caption2).foregroundStyle(.secondary)
+            CompactQuotaDateRange(start:$start,end:$end,onApply:onApply,onReset:onReset,validateEveryEdit:true)
+            if rangeError {
+                Text(L("请检查日期顺序，起止时间须落在所选档位的范围内，且不能选未来日期。"))
+                    .font(.caption2).foregroundStyle(.red).frame(maxWidth:.infinity,alignment:.trailing)
+            }
             Image(systemName:"info.circle").font(.caption).foregroundStyle(.secondary).help(L("按现有 API 价格估算，沿用聊天费用的 Standard 与缓存写入估算规则；不是订阅账单。按云同步设置中的账号和设备范围汇总，空格表示无记录，无法计价的请求不按零元计算。"))
         }.padding(18).background(.white.opacity(0.045),in:RoundedRectangle(cornerRadius:12)).overlay(RoundedRectangle(cornerRadius:12).strokeBorder(.white.opacity(0.08)))
         .background{GeometryReader{g in Color.clear.onChange(of:g.frame(in:.global).minY){_,_ in hovered=nil}}}
@@ -224,11 +255,10 @@ struct QuotaAnalyticsView:View {
     @State private var outlookEdited=false
     @State private var customOutlookRange=false
     @State private var analysisMode="simple"
-    @State private var costDate=Date()
-    @State private var costStart=Calendar.current.startOfDay(for:Date())
+    @State private var costStart=costStartDate("year",endingOn:Date())
     @State private var costEnd=Calendar.current.date(byAdding:.day,value:1,to:Calendar.current.startOfDay(for:Date())) ?? Date()
-    @State private var customCostRange=false
-    @State private var dateChosen=false
+    @State private var appliedCostRange:Range<Date>?
+    @State private var costRangeError=false
     @State private var costPeriod="year"
     @State private var costMode="heatmap"
     @State private var days=28
@@ -264,7 +294,7 @@ struct QuotaAnalyticsView:View {
                         if hasWeekly{metric("Weekly 已用",report?.overview.weeklyUsed.map{quotaNumber($0)+"%"})};if hasFive{metric("5h 已用",report?.overview.fiveUsed.map{quotaNumber($0)+"%"})}
                         metric("本周期本机 Token",quotaNumber(report?.overview.tokens));if hasWeekly && analysisMode=="advanced"{metric("每 1% 每周额度对应 Token",quotaNumber(report?.overview.tokensPerPP),note:report?.reliability?.label)}
                     }
-                    if let calendar=report?.costCalendar{TokenCostCalendarView(calendar:calendar,period:$costPeriod,mode:$costMode,date:$costDate,start:$costStart,end:$costEnd,onDate:{dateChosen=true;if !customCostRange{costStart=Calendar.current.startOfDay(for:costDate);costEnd=Calendar.current.date(byAdding:.day,value:1,to:costStart) ?? costStart};Task{await reload()}},onApply:applyCostRange,onReset:{customCostRange=false;Task{await reload()}})}
+                    if let calendar=report?.costCalendar{TokenCostCalendarView(calendar:calendar,period:$costPeriod,mode:$costMode,start:$costStart,end:$costEnd,rangeError:costRangeError,onApply:applyCostRange,onReset:resetCostRange)}
                     if let window=report?.overview.largestWindow{Text("\(L("观测消耗最高窗口")) · \(window.label) · \(quotaNumber(window.weeklyPP)) pp").font(.caption).foregroundStyle(.secondary)}
                     if let report {
                         if analysisMode=="advanced"{Picker(L("分析分类"),selection:$section){ForEach(report.sections){s in Text(L(s.title)).tag(s.id)}}.pickerStyle(.segmented).frame(maxWidth:460)}
@@ -276,6 +306,10 @@ struct QuotaAnalyticsView:View {
                 }.padding(28).frame(maxWidth:1120,alignment:.leading).frame(maxWidth:.infinity).softScrollEdges()
             }.safeAreaInset(edge:.top){HStack{Button(L("返回预算"),systemImage:"arrow.left",action:onBack);Spacer();if loading{ProgressView().controlSize(.small)};Button(L("刷新"),systemImage:"arrow.clockwise"){Task{await model.refreshQuota();await reload(force:true)}}.disabled(loading)}.buttonStyle(.bordered).padding(.horizontal,28).padding(.vertical,12).background(PanelStyle.background)}
         }.background(PanelStyle.background)
+        .onChange(of:costPeriod){_,_ in resetCostRange()}
+        .onChange(of:report?.costCalendar?.today){_,_ in
+            if appliedCostRange==nil && !costRangeError{setDefaultCostDates()}
+        }
         .task(id:loadKey){guard !fixture else{return};await reload();while !Task.isCancelled{do{try await Task.sleep(for:.seconds((report?.quality.progress?.pending ?? 0)>0 ? 2:5))}catch{return};await reload()}}
     }
     private var outlookPeriod:QuotaOutlook.Period? {
@@ -369,18 +403,40 @@ struct QuotaAnalyticsView:View {
         for c in cards{if width>=780,c.wide != true,let last=result.last,last.count==1,last[0].wide != true{result[result.count-1].append(c)}else{result.append([c])}}
         return result
     }
+    private func setDefaultCostDates(){
+        let calendar=Calendar.current
+        let today=calendar.startOfDay(for:Date())
+        costStart=costStartDate(costPeriod,endingOn:today,calendar:calendar)
+        costEnd=calendar.date(byAdding:.day,value:1,to:today) ?? today
+    }
+    private func resetCostRange(){
+        appliedCostRange=nil
+        costRangeError=false
+        setDefaultCostDates()
+        Task{await reload()}
+    }
     private func applyCostRange(){
-        guard costEnd>costStart,costEnd.timeIntervalSince(costStart)<=366*86400,costStart<=Date() else{failure=L("请选择有效的开始和结束时间，范围不能超过一年");return}
-        customCostRange=true;costDate=costStart;dateChosen=true;Task{await reload()}
+        let calendar=Calendar.current, now=Date()
+        let first=calendar.startOfDay(for:costStart)
+        let last=calendar.startOfDay(for:costEnd.addingTimeInterval(-0.001))
+        let earliest=costPeriod=="year" ? calendar.date(byAdding:.day,value:-365,to:last) ?? last
+            : costStartDate(costPeriod,endingOn:last,calendar:calendar)
+        costRangeError = costEnd<=costStart || costStart>now || last>calendar.startOfDay(for:now) || first<earliest
+        guard !costRangeError else{return}
+        appliedCostRange=costStart..<costEnd
+        Task{await reload()}
     }
     @MainActor private func reload(force:Bool=false) async {
         epoch+=1;let key=epoch;loading=true;failure=nil
         defer{if epoch==key{loading=false}}
         do {
             var params:[String:Any]=["days":days,"refresh":force,"outlookOverlayCount":outlookOverlayCount,"outlookSmoothing":outlookSmoothing];if !scope.isEmpty{params["scope"]=scope};if !pool.isEmpty{params["pool"]=pool};if !selectedModel.isEmpty{params["model"]=selectedModel}
-            if dateChosen{let f=DateFormatter();f.locale=Locale(identifier:"en_US_POSIX");f.dateFormat="yyyy-MM-dd";params["costDate"]=f.string(from:costDate)}
+            params["costPeriod"]=costPeriod
             if customOutlookRange{params["outlookStart"]=Int64(outlookStart.timeIntervalSince1970*1000);params["outlookEnd"]=Int64(outlookEnd.timeIntervalSince1970*1000)}
-            if customCostRange{params["costStart"]=Int64(costStart.timeIntervalSince1970*1000);params["costEnd"]=Int64(costEnd.timeIntervalSince1970*1000)}
+            if let range=appliedCostRange{
+                params["costStart"]=Int64(range.lowerBound.timeIntervalSince1970*1000)
+                params["costEnd"]=Int64(range.upperBound.timeIntervalSince1970*1000)
+            }
             let data=try await model.api(ControlAPI.quotaAnalytics,body:params);try Task.checkCancellation()
             let value=try JSONDecoder().decode(QuotaAnalyticsReport.self,from:data);guard epoch==key else{return};report=value
         }catch is CancellationError{}catch{if epoch==key{failure=error.localizedDescription}}

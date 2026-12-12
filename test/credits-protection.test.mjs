@@ -49,12 +49,13 @@ test('desktop banner uses risk wording and deduplicates across application resta
 });
 test('bulk interruption captures current turns once and does not interrupt replacement turns',async()=>{
  const records=new Map([['a',{id:'a',status:'active',turnId:'old'}],['b',{id:'b',status:'active',turnId:'b1'}],['idle',{id:'idle',status:'idle',turnId:'previous'}]]),calls=[];
- const fake={records,rpc:async(method,p)=>{calls.push(p);records.get('b').turnId='b2';}};
- const result=await Bridge.prototype.interruptCurrentTurns.call(fake);assert.deepEqual(calls,[{threadId:'a',turnId:'old'}]);assert.equal(result.failed,0);
+ const cancelled=[];
+ const fake={records,pressureRecovery:{cancel:record=>cancelled.push(record.id)},rpc:async(method,p)=>{calls.push(p);records.get('b').turnId='b2';}};
+ const result=await Bridge.prototype.interruptCurrentTurns.call(fake);assert.deepEqual(calls,[{threadId:'a',turnId:'old'}]);assert.deepEqual(cancelled,['a']);assert.equal(result.failed,0);
 });
 
 test('bulk stop reports unconfirmed active turns and rejected interrupts',async()=>{
- const fake={records:new Map([['unknown',{id:'unknown',status:'active'}],['a',{id:'a',status:'active',turnId:'a1'}]]),rpc:async()=>{throw Error('offline');}};
+ const fake={records:new Map([['unknown',{id:'unknown',status:'active'}],['a',{id:'a',status:'active',turnId:'a1'}]]),pressureRecovery:{cancel:()=>{}},rpc:async()=>{throw Error('offline');}};
  assert.deepEqual(await Bridge.prototype.interruptCurrentTurns.call(fake),{targeted:2,failed:2});
 });
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {accountQuotaViews} from '../src/core/account-quota-link.mjs';
-import {sidebarAccounts} from '../desktop/renderer/sidebar-quota.mjs';
+import {accountQuotaViews,localQuotaAccounts,quotaWithSavedSignIns} from '../src/core/account-quota-link.mjs';
+import {quotaAccountIdentity,savedQuotaCard,sidebarAccounts} from '../desktop/renderer/sidebar-quota.mjs';
 import {accountSwitchView,switchSavedAccount} from '../desktop/renderer/account-switch.mjs';
 
 const t=(zh,en,...args)=>en.replace(/\{(\d+)\}/g,(_,i)=>args[i]);
@@ -28,6 +28,21 @@ test('cards reuse the compact quota and Credits UI and sidebars expose only link
   const sidebar=sidebarAccounts({quota,t,escape:e});assert.equal((sidebar.match(/class="sidebar-account-switch"/g)||[]).length,1);assert.match(sidebar,/data-id="second"/);assert.doesNotMatch(sidebar,/data-id="first"/);
   quota.accountSwitchBusy=true;assert.match(sidebarAccounts({quota,t,escape:e}),/data-id="second"[^>]*disabled/);
 });
+test('saved sign-ins appear before quota is observed and respect hidden observations',()=>{
+  const third={id:'third',email:'third@example.test',workspace:'third-workspace',name:'Third'};
+  const login={profiles:[...profiles,third]};
+  const observations=[account('first',true),{...account('second'),showQuota:false}];
+  const before=quotaWithSavedSignIns(accountQuotaViews(login,{accounts:observations,buckets:[bucket]}));
+  assert.deepEqual(before.accounts.map(a=>[a.scope,a.loginId,a.current]),[['first','first',true],['second','second',false],['login:third','third',false]]);
+  assert.equal(before.accounts[2].awaitingQuota,true);
+  const sidebar=sidebarAccounts({quota:before,t,escape:e});
+  assert.match(sidebar,/data-id="third"/);assert.match(sidebar,/No local quota snapshot yet/);
+  assert.doesNotMatch(sidebar,/Second|data-id="second"/);
+  const after=quotaWithSavedSignIns(accountQuotaViews(login,{accounts:[...observations,account('third')]}));
+  assert.equal(after.accounts.filter(a=>a.loginId==='third').length,1);
+  assert.equal(after.accounts[2].awaitingQuota,undefined);
+  assert.deepEqual(after.accounts[2].buckets,[bucket]);
+});
 test('one click switches directly and requests automatic process shutdown',async()=>{
   const calls=[],api={invoke:async(action,params)=>{calls.push({action,params});return {ok:true};}};
   assert.deepEqual(await switchSavedAccount(api,{id:'second',name:'Personal'}),{ok:true});
@@ -38,4 +53,23 @@ test('one click switch surfaces a failed shutdown without retrying',async()=>{
   let calls=0;const api={invoke:async()=>{calls++;throw Error('stop denied');}};
   await assert.rejects(switchSavedAccount(api,{id:'second'}),/stop denied/);
   assert.equal(calls,1);
+});
+
+test('quota settings show current and saved local accounts with their own expiry and snapshots',()=>{
+  const expiry=Date.UTC(2026,11,20),current={...profiles[0],plan:'plus',subscriptionExpiresAt:expiry};
+  const remote={...account('second'),buckets:[{...bucket,creditBalance:'999'}],remote:true};
+  const options={profiles:[...profiles,{id:'third',name:'<Private>',email:'third@example.test'}],current};
+  const view=localQuotaAccounts(options,{accounts:[account('first',true),account('second'),remote]});
+  assert.equal(view.localQuotaMatchesCurrent,true);
+  assert.deepEqual(view.localAccounts.map(a=>[a.id,a.current,a.subscriptionExpiresAt]),[['first',true,expiry],['second',false,null],['third',false,null]]);
+  assert.equal(view.localAccounts[1].buckets[0].creditBalance,'43');
+  assert.match(quotaAccountIdentity(view.localAccounts[0],{t,escape:e,language:'en'}),/Membership expires · .*2026/);
+  const cached=savedQuotaCard(view.localAccounts[1],{t,escape:e,language:'en'});
+  assert.match(cached,/69% remaining/);assert.match(cached,/Local snapshot/);assert.doesNotMatch(cached,/999|data-action/);
+  const noQuota=savedQuotaCard(view.localAccounts[2],{t,escape:e,language:'en'});
+  assert.match(noQuota,/&lt;Private>/);assert.match(noQuota,/No local quota snapshot yet/);
+  const mismatched=localQuotaAccounts(options,{accounts:[account('second',true)]});
+  assert.equal(mismatched.localQuotaMatchesCurrent,false);
+  assert.equal(mismatched.localAccounts[0].id,'first');
+  assert.equal(localQuotaAccounts({profiles,current},{displayFallback:{buckets:[bucket]}}).localQuotaMatchesCurrent,false);
 });

@@ -22,16 +22,16 @@ test('cold resume calculates historical reasoning before its first native config
  }finally{f.close();}
 });
 async function until(fn){for(let n=0;n<100;n++){if(fn())return;await tick();}throw new Error('bridge did not settle');}
-function fixture(publish){
+function fixture(publish,options){
   const child=new EventEmitter();child.stdin=new PassThrough();child.stdout=new PassThrough();
-  const input=new PassThrough(),output=new PassThrough();const bridge=new Bridge(child,input,output,publish);
+  const input=new PassThrough(),output=new PassThrough();const bridge=new Bridge(child,input,output,publish,undefined,options);
   const record=bridge.record('chat');Object.assign(record,{model:'fixture',modelInfo:model,observedWindow:665000,lastUsage:{totalTokens:120000},freshUsage:true});
   const writes=[];child.stdin.on('data',data=>writes.push(...data.toString().trim().split('\n').map(JSON.parse)));
   const close=()=>{bridge.frontLines.close();bridge.backLines.close();input.destroy();output.destroy();child.stdin.destroy();child.stdout.destroy();};
   return {bridge,record,writes,close};
 }
 test('tracked compaction checks the exact turn, model, budget and history before native execution and reports completion',async()=>{
- const f=fixture(async()=>({})),reports=[];f.bridge.onContextOperation=value=>reports.push(value);
+ const f=fixture(async()=>({})),reports=[],compactions=[];f.bridge.onContextOperation=value=>reports.push(value);f.bridge.reportContextCompaction=value=>compactions.push(value);
  Object.assign(f.record,{turnId:'turn',policy:policy(500000,420000,1),policyVersion:1});
  const request={id:'chat',operationId:'receipt',turnId:'turn',model:'fixture',revision:1,contextEpoch:0};let calls=0;
  f.bridge.rpc=async method=>{assert.equal(method,'thread/compact/start');calls++;return {};};
@@ -39,6 +39,9 @@ test('tracked compaction checks the exact turn, model, budget and history before
   for(const change of [{turnId:'other'},{model:'other'},{revision:2},{contextEpoch:1}])await assert.rejects(f.bridge.compactTracked({...request,...change}),/changed/);
   f.bridge.external.set('pending',{threadId:'chat',method:'turn/start'});await assert.rejects(f.bridge.compactTracked(request),/changed/);f.bridge.external.clear();assert.equal(calls,0);
   await f.bridge.compactTracked(request);assert.equal(calls,1);assert.equal(f.record.locked,true);assert.equal(reports.length,0);
+  f.bridge.fromServer(JSON.stringify({method:'turn/started',params:{threadId:'chat',turn:{id:'compact-turn'}}}));
+  f.bridge.fromServer(JSON.stringify({method:'item/completed',params:{threadId:'chat',turnId:'compact-turn',item:{id:'item',type:'contextCompaction'}}}));
+  assert.equal(compactions[0].source,'manager_cli');assert.equal(compactions[0].operationId,'receipt');
   f.bridge.fromServer(JSON.stringify({method:'turn/completed',params:{threadId:'chat',turn:{id:'compact-turn',status:'completed'}}}));await until(()=>reports.length===1);
   assert.equal(reports[0].state,'completed');assert.equal(reports[0].operationId,'receipt');assert.equal(f.record.locked,false);
  }finally{f.close();}
@@ -99,7 +102,10 @@ test('local evidence applies a stale budget; missing evidence allows input witho
  f.bridge.rpc=async method=>method==='thread/resume'?{thread:{id:'chat',status:{type:'idle'}},model:'fixture',modelProvider:'fixture',sandbox:{type:'readOnly'}}:{};
  try{
   f.bridge.setPolicy('chat',policy(447369,382000,2),model);await until(()=>f.record.appliedRevision===2);assert.equal(reads,1);assert.equal(f.writes.length,0);
-  Object.assign(f.record,{usageFresh:false,freshUsage:false,appliedBudget:null});f.bridge.resolveUsage=async()=>({known:false});
+  Object.assign(f.record,{usageFresh:false,freshUsage:false,appliedBudget:null,lastUsage:{totalTokens:890000}});
+  f.bridge.contextCeiling=true;
+  f.bridge.resolveUsage=async()=>({known:false});
+  f.bridge.resolveCompensation=async()=>{throw Error('Saved change must wait for fresh usage');};
   f.bridge.setPolicy('chat',policy(382106,326000,3),model);await until(()=>f.record.phase==='needs_observation'&&!f.record.locked);
   const responses=[];f.bridge.output.on('data',d=>responses.push(JSON.parse(d.toString())));
   f.bridge.fromClient(JSON.stringify({id:2,method:'turn/start',params:{threadId:'chat',input:[]}}));await until(()=>f.writes.length);assert.equal(responses.length,0);assert.equal(f.writes[0].id,2);assert.equal(f.record.appliedRevision,2);assert.equal(f.record.policy.revision,3);
@@ -330,4 +336,103 @@ test('measured over-capacity and reload errors still reject manual input',async(
    assert.equal(f.writes.length,0);assert.equal(responses[0].error.message,'Context Control: blocked');
   }finally{f.close();}
  }
+});
+
+test('missing model metadata preserves loaded limits and retries the saved budget once the exact catalog entry arrives',async()=>{
+ const f=fixture(async()=>({})),calls=[];
+ const prior={...policy(400000,350000,1),effectivePercent:95};
+ Object.assign(f.record,{modelInfo:null,policy:prior,policyVersion:1,appliedRevision:1,expectedWindow:380000,usageFresh:true});
+ f.bridge.rememberAppliedBudget(f.record,prior);f.bridge.contextCeiling=true;
+ f.bridge.resolveCompensation=async()=>{calls.push('accounting');return {enabled:true,automatic:true,known:true,extraTokens:10};};
+ f.bridge.rpc=async(method)=>{calls.push(method);return method==='thread/resume'?{thread:{id:'chat',status:{type:'idle'}},model:'fixture',sandbox:{type:'readOnly'}}:{};};
+ try{
+  f.bridge.setPolicy('chat',policy(310000,275000,2),null);
+  await until(()=>f.record.phase==='metadata_missing'&&!f.record.locked);
+  f.bridge.fromClient(JSON.stringify({id:72,method:'turn/start',params:{threadId:'chat',input:[{type:'text',text:'Continue on the loaded window'}]}}));
+  await until(()=>f.writes.length===1);
+  assert.deepEqual(calls,[]);assert.equal(f.record.appliedRevision,1);assert.equal(f.record.policy.revision,2);
+  f.bridge.fromServer(JSON.stringify({id:72,result:{turn:{id:'next'}}}));
+  f.bridge.fromServer(JSON.stringify({method:'turn/started',params:{threadId:'chat',turn:{id:'next'}}}));
+  f.bridge.publish=async()=>({model});
+  f.bridge.fromServer(JSON.stringify({method:'thread/tokenUsage/updated',params:{threadId:'chat',tokenUsage:{modelContextWindow:380000,last:{totalTokens:120000}}}}));
+  f.bridge.fromServer(JSON.stringify({method:'turn/completed',params:{threadId:'chat',turn:{id:'next',status:'completed'}}}));
+  await until(()=>f.record.appliedRevision===2);
+  assert.deepEqual(calls,['accounting','thread/resume','thread/unsubscribe','thread/resume','thread/settings/update']);
+  assert.equal(f.writes.length,1);
+ }finally{f.close();}
+});
+
+test('confirmed rejections preserve original manual input and successful or ephemeral sends do not',async()=>{
+ const f=fixture(async()=>({})),drafts=[],replies=[];
+ f.bridge.saveRejectedInput=(threadId,input)=>{drafts.push({threadId,input});return 'Draft: local.json';};
+ f.bridge.output.on('data',data=>replies.push(JSON.parse(data.toString())));
+ const input=[{type:'text',text:'原输入'},{type:'localImage',path:'sample.png'}];
+ const send=id=>f.bridge.fromClient(JSON.stringify({id,method:'turn/start',params:{threadId:'chat',input}}));
+ try{
+  f.record.phase='needs_compaction';f.record.policy=policy(250000,200000,2);
+  send(85);assert.match(replies.at(-1).error.message,/Draft: local.json/);
+  assert.deepEqual(drafts,[{threadId:'chat',input}]);assert.equal(f.writes.length,0);
+  f.record.policy=null;send(86);f.bridge.fromServer(JSON.stringify({id:86,result:{turn:{id:'ok'}}}));
+  assert.equal(drafts.length,1);
+  send(87);f.bridge.fromServer(JSON.stringify({id:87,error:{code:-32602,message:'Native error',data:{reason:'fixture'}}}));
+  assert.deepEqual(replies.at(-1).error,{code:-32602,message:'Native error\nDraft: local.json',data:{reason:'fixture'}});
+  assert.deepEqual(drafts.at(-1),{threadId:'chat',input});
+  f.record.ephemeral=true;send(88);f.bridge.fromServer(JSON.stringify({id:88,error:{code:-32602,message:'Native error'}}));
+  assert.equal(drafts.length,2);assert.equal(replies.at(-1).error.message,'Native error');
+ }finally{f.close();}
+});
+
+test('the bridge binds recovery to a manual turn, publishes the usage timestamp and submits a native same-chat continuation',async()=>{
+ const published=[],reports=[];
+ const f=fixture(async value=>{published.push(value);return {};},{
+   pressureRecoveryGraceMs:3,
+   authorizePressureRecovery:async()=>({allowed:true,accountScope:'fixture'}),
+   reportPressureRecovery:event=>reports.push(event)
+ });
+ const active={...policy(500000,350000,1),effectivePercent:95};
+ Object.assign(f.record,{policy:active,policyVersion:1,appliedRevision:1,revision:1,expectedWindow:475000});
+ f.bridge.rememberAppliedBudget(f.record,active);
+ const send=(method,params)=>f.bridge.fromServer(JSON.stringify({method,params:{threadId:'chat',...params}}));
+ const calls=[];
+ f.bridge.rpc=async(method,params)=>{
+   calls.push({method,params});
+   if(method==='turn/interrupt'){send('turn/completed',{turn:{id:'source',status:'interrupted'}});return {};}
+   return {turn:{id:'recovery'}};
+ };
+ try{
+  f.bridge.fromClient(JSON.stringify({method:'turn/start',id:109,params:{threadId:'chat',effort:'high',input:[{type:'text',text:'original user content'}]}}));
+  f.bridge.fromServer(JSON.stringify({id:109,result:{turn:{id:'source'}}}));
+  send('turn/started',{turn:{id:'source'}});
+  send('thread/tokenUsage/updated',{turnId:'source',tokenUsage:{modelContextWindow:475000,last:{totalTokens:332500}}});
+  assert.ok(published.at(-1).usageObservedAt>0);
+  assert.equal(published.at(-1).loadedCompactionThreshold,350000);
+  await new Promise(resolve=>setTimeout(resolve,15));await until(()=>calls.length===2);
+  assert.equal(calls[0].method,'turn/interrupt');
+  assert.equal(calls[1].method,'turn/start');
+  assert.equal(calls[1].params.parentTurnId,'source');
+  assert.equal(calls[1].params.effort,'high');
+  assert.doesNotMatch(calls[1].params.input[0].text,/original user content/);
+  assert.ok(reports.some(event=>event.state==='resumed'));
+  send('turn/started',{turn:{id:'recovery'}});
+  send('thread/tokenUsage/updated',{turnId:'recovery',tokenUsage:{modelContextWindow:475000,last:{totalTokens:335000}}});
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(calls.length,2);
+ }finally{f.close();}
+});
+
+test('protective compaction uses the confirmed loaded threshold when a smaller budget is only saved',async()=>{
+ const f=fixture(async()=>({}));
+ const loaded={...policy(500000,400000,1),effectivePercent:95};
+ Object.assign(f.record,{policy:policy(325000,280000,2),appliedRevision:1,observedWindow:475000,
+   usageFresh:true,lastUsage:{totalTokens:300000},usageGeneration:1,compensation:{enabled:true}});
+ f.bridge.rememberAppliedBudget(f.record,loaded);
+ let requests=0;
+ f.bridge.compact=async()=>{requests++;};
+ try{
+  f.bridge.scheduleCompensatedCompaction(f.record);await tick();
+  assert.equal(requests,0);
+  f.record.lastUsage={totalTokens:401000};f.record.usageGeneration++;
+  f.bridge.scheduleCompensatedCompaction(f.record);await tick();
+  assert.equal(requests,1);
+ }finally{f.close();}
 });

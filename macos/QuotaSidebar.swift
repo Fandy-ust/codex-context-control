@@ -24,34 +24,65 @@ struct QuotaProgressBorder:View {
 }
 struct QuotaSidebarView:View {
     @ObservedObject var model:Controller
+    let availableHeight:CGFloat
     var open:()->Void
     @State private var switching=false
     @State private var switchError:String?
     private func accountHint(_ account:QuotaAccount)->String{
         var hint=(account.label ?? "")
-        if account.current{hint+=" · "+L("当前登录")}else if account.remote==true{hint+=" · "+L("其他设备同步缓存")}
+        if account.current{hint+=" · "+L("当前登录")}else if account.awaitingQuota==true{hint+=" · "+L("本机已保存")}else if account.remote==true{hint+=" · "+L("其他设备同步缓存")}
         if let source=account.sourceName{hint+=" · "+source}
         if let at=account.updatedAt{hint+=" · "+Date(timeIntervalSince1970:Double(at)/1000).formatted(date:.abbreviated,time:.shortened)}
         return hint
     }
     var body:some View {
-        let accounts=(model.quota?.accounts ?? []).filter{$0.showQuota != false}.sorted{ $0.current && !$1.current }
-        Group{if model.quota?.accounts?.isEmpty != false {QuotaSidebarAccountRow(model:model,open:open)}
-        else if !accounts.isEmpty {ScrollView(.vertical){
-            VStack(alignment:.leading,spacing:9){
-                ForEach(accounts){account in
-                    VStack(alignment:.leading,spacing:3){
-                        HStack(spacing:4){if account.current{Circle().fill(PanelStyle.blue).frame(width:4,height:4)};Text(account.label ?? String(account.scope.suffix(8))).lineLimit(1).truncationMode(.middle);if account.remote==true{Image(systemName:"icloud").font(.system(size:9)).help(L("其他设备同步缓存"))};Spacer(minLength:4);if account.loginId != nil && !account.current{Button{switching=true;Task{defer{switching=false};do{_ = try await switchSavedLogin(model,id:account.loginId ?? "")}catch{switchError=error.localizedDescription}}} label:{Image(systemName:"arrow.left.arrow.right").font(.system(size:10,weight:.medium))}.buttonStyle(.plain).disabled(switching).help(L("快速切换"))}}.font(.system(size:10,weight:.semibold)).frame(minHeight:18).foregroundStyle(.secondary).help(accountHint(account))
-                        QuotaSidebarAccountRow(model:model,account:account,open:open)
-                            .saturation(account.current ? 1:0.3)
-                            .foregroundStyle(account.current ? Color.primary:Color.secondary)
+        let allAccounts=model.quota?.accounts ?? []
+        let accounts=allAccounts.filter{$0.showQuota != false}.sorted{$0.current && !$1.current}
+        let showFallback=allAccounts.allSatisfy{$0.awaitingQuota==true} && model.quota?.buckets.isEmpty==false
+        let maxHeight=max(139,min(287,availableHeight-540))
+        Group{
+            if allAccounts.isEmpty{
+                QuotaSidebarAccountRow(model:model,open:open)
+            }else if !accounts.isEmpty{
+                ScrollView(.vertical){
+                    LazyVStack(alignment:.leading,spacing:9){
+                        if showFallback{QuotaSidebarAccountRow(model:model,open:open)}
+                        ForEach(accounts){account in accountRow(account)}
                     }
-                }
+                }.frame(height:min(maxHeight,CGFloat(accounts.count*74-9+(showFallback ? 53:0))))
             }
-        }.scrollIndicators(.hidden).frame(height:CGFloat(min(280,accounts.count*74)))}}
-        .alert(L("切换账号"),isPresented:Binding(get:{switchError != nil},set:{if !$0{switchError=nil}})){
+        }.alert(L("切换账号"),isPresented:Binding(get:{switchError != nil},set:{if !$0{switchError=nil}})){
             Button(L("确定")){switchError=nil}
         } message:{Text(L(switchError ?? ""))}
+    }
+    private func accountRow(_ account:QuotaAccount)->some View{
+        VStack(alignment:.leading,spacing:3){
+            HStack(spacing:4){
+                if account.current{Circle().fill(PanelStyle.blue).frame(width:4,height:4)}
+                Text(account.label ?? String(account.scope.suffix(8))).lineLimit(1).truncationMode(.middle)
+                if account.remote==true{Image(systemName:"icloud").font(.system(size:9)).help(L("其他设备同步缓存"))}
+                Spacer(minLength:4)
+                if let id=account.loginId,!account.current{
+                    Button{
+                        switching=true
+                        Task{
+                            defer{switching=false}
+                            do{_ = try await switchSavedLogin(model,id:id)}catch{switchError=error.localizedDescription}
+                        }
+                    }label:{Image(systemName:"arrow.left.arrow.right").font(.system(size:10,weight:.medium))}
+                        .buttonStyle(.plain).disabled(switching || model.quota?.accountSwitchBusy==true)
+                        .accessibilityLabel(L("快速切换到 {0}",account.label ?? String(account.scope.suffix(8))))
+                        .help(L("快速切换"))
+                }
+            }.font(.system(size:10,weight:.semibold)).frame(height:18).foregroundStyle(.secondary).help(accountHint(account))
+            if account.awaitingQuota==true{
+                Text(L("尚无本机额度记录")).font(.caption).foregroundStyle(.secondary).frame(height:44)
+            }else{
+                QuotaSidebarAccountRow(model:model,account:account,open:open)
+                    .saturation(account.current ? 1:0.3)
+                    .foregroundStyle(account.current ? Color.primary:Color.secondary)
+            }
+        }
     }
 }
 struct QuotaSidebarAccountRow:View {

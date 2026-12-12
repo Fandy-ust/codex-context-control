@@ -22,6 +22,10 @@ test('authenticated analytics scans local numeric records and rejects invalid fi
   assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify({days:999})})).status,400);
   assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify({model:42})})).status,400);
   for(const filter of [{costDate:'2026-02-30'},{costDate:'bad'},{costStart:now},{costStart:now,costEnd:now-1},{costStart:now-367*86400000,costEnd:now}])assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(filter)})).status,400);
+  for(const filter of [{costPeriod:'quarter'},{costPeriod:'month',costStart:now-45*86400000,costEnd:now}])assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(filter)})).status,400);
+  const weeklyCost=await fetch(url,{method:'POST',headers,body:JSON.stringify({costPeriod:'week'})});
+  assert.equal(weeklyCost.status,200);
+  assert.equal((await weeklyCost.json()).costCalendar.daily.length,7);
   for(const filter of [{outlookStart:now},{outlookStart:now,outlookEnd:now-1},{outlookStart:now-367*86400000,outlookEnd:now}])assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(filter)})).status,400);
   for(const outlookOverlayCount of [0,13,1.5,'6'])assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify({outlookOverlayCount})})).status,400);
   for(const outlookSmoothing of [1,4,-1,'3'])assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify({outlookSmoothing})})).status,400);

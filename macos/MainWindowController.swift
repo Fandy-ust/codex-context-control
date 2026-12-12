@@ -11,8 +11,10 @@ import AppKit
     var isActivelyVisible:Bool{isVisible && window?.occlusionState.contains(.visible)==true}
     func show(){
         if window==nil{
-            let next=NSWindow(contentRect:NSRect(x:0,y:0,width:1040,height:760),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-            next.title="Context Manager";next.minSize=NSSize(width:960,height:700)
+            let style:NSWindow.StyleMask=[.titled,.closable,.miniaturizable,.resizable]
+            let availableHeight=NSScreen.main.map{NSWindow.contentRect(forFrameRect:$0.visibleFrame,styleMask:style).height} ?? 920
+            let next=NSWindow(contentRect:NSRect(x:0,y:0,width:1040,height:min(920,availableHeight)),styleMask:style,backing:.buffered,defer:false)
+            next.title="Context Manager";next.minSize=NSSize(width:960,height:min(700,next.frame.height))
             next.titleVisibility = .visible;next.titlebarAppearsTransparent=false
             next.appearance=NSAppearance(named:.darkAqua);next.backgroundColor=NSColor(white:0.095,alpha:1)
             next.contentView=NSHostingView(rootView:ContentView(model:model));next.isReleasedWhenClosed=false

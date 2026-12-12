@@ -23,3 +23,18 @@ test('fork, resume, temporary and managed chats never read the global defaults',
   assert.equal(isNewUserChat({}),true);assert.equal(isNewUserChat({forkedFromId:'parent'}),false);
  }finally{f.close();}
 });
+
+test('a catalog miss keeps native config and records the original default snapshot for later application',async()=>{
+ const defaults={usableWindow:400000,compact:360000,revision:4};
+ const f=setup(async()=>({policy:null,defaults}));
+ try{
+  const config={model_context_window:200000,model_auto_compact_token_limit:150000,unrelated:true};
+  f.bridge.fromClient(JSON.stringify({id:1,method:'thread/start',params:{model:'unlisted',config}}));await tick();
+  assert.deepEqual(f.writes[0].params.config,config);
+  f.bridge.fromServer(JSON.stringify({id:1,result:{thread:{id:'fresh',status:{type:'idle'}},model:'unlisted'}}));await tick();
+  const r=f.bridge.records.get('fresh');
+  assert.deepEqual(f.bridge.publicRecord(r).newChatBudgetPending,defaults);assert.equal(r.appliedRevision,undefined);
+  f.bridge.fromClient(JSON.stringify({id:2,method:'turn/start',params:{threadId:'fresh',input:[{type:'text',text:'Measure native usage'}]}}));
+  assert.equal(f.writes[1].id,2);
+ }finally{f.close();}
+});

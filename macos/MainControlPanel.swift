@@ -63,19 +63,19 @@ struct MainControlPanelView:View {
         else if tab=="about" {maintenance}
         else if tab=="quota" {
                     VStack(alignment:.leading,spacing:18){
-                        AccountQuotaSection(model:model)
+                        AccountQuotaSection(model:model,showsLocalAccount:true)
                         Picker(L("费用估算"),selection:Binding(get:{model.costPricingMode},set:{mode in
                             Task{await savePricingMode(mode)}
                         })) {
                             Text(L("API 分档")).tag("api")
                             Text(L("无梯度")).tag("flat")
                         }.disabled(savingPricingMode || !model.serviceAvailable)
-                        Text(L("无梯度统一使用 Standard 基础单价。此设置只影响费用估算。")).font(.caption).foregroundStyle(.secondary)
-                        Button(L("额度分析"),systemImage:"chart.xyaxis.line"){close();model.showQuotaAnalytics=true}.disabled(!model.supportsQuotaAnalytics)
-                        HStack{Button(L("重置 Credits 基准")){Task{await model.resetCredits();feedback=model.notice}}.disabled(!model.serviceAvailable || model.quotaRefreshing || model.quota?.stale==true || model.selectedQuota?.creditBalance==nil || model.selectedQuota?.unlimitedCredits==true)
-                            if let baseline=model.selectedCreditBaseline?.baseline{Text(L("当前基准：{0}",baseline.formatted(.number.precision(.fractionLength(0...8))))).font(.caption).foregroundStyle(.secondary)}}
-                        Text(L("将当前余额设为新的 100%；余额增加时也会自动更新基准。")).font(.caption).foregroundStyle(.secondary)
+                        HStack{
+                            Button(L("额度分析"),systemImage:"chart.xyaxis.line"){close();model.showQuotaAnalytics=true}.disabled(!model.supportsQuotaAnalytics)
+                            Button(L("重置 Credits 基准")){Task{await model.resetCredits();feedback=model.notice}}.disabled(!model.serviceAvailable || model.quotaRefreshing || model.quota?.stale==true || model.quota?.localQuotaMatchesCurrent==false || model.selectedQuota?.creditBalance==nil || model.selectedQuota?.unlimitedCredits==true)
+                            if model.quota?.localQuotaMatchesCurrent != false,let baseline=model.selectedCreditBaseline?.baseline{Text(L("当前基准：{0}",baseline.formatted(.number.precision(.fractionLength(0...8))))).font(.caption).foregroundStyle(.secondary)}}
                     }.padding(20).frame(maxWidth:.infinity,alignment:.leading).background(.white.opacity(0.035),in:RoundedRectangle(cornerRadius:12))
+                    SavedQuotaAccounts(accounts:(model.quota?.localAccounts ?? []).filter{!$0.current},pool:model.selectedQuotaID)
 
         }else {general}
     }
@@ -115,7 +115,7 @@ struct MainControlPanelView:View {
         VStack(alignment:.leading,spacing:16){
             Text(L("实验性功能")).font(.headline)
             Toggle(L("工作中提醒上下文状态"),isOn:Binding(get:{model.contextReminders?.enabled==true},set:{enabled in Task{await model.setContextReminders(enabled)}})).toggleStyle(.switch).disabled(!model.serviceAvailable || model.changingContextReminders).accessibilityIdentifier("context-reminders-toggle")
-            Text(L("默认关闭。工具执行后按上下文变化补充短状态，压缩后重新提醒；不打断当前轮次，也不自动扩容或压缩。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(L("默认关闭。按已加载的自动压缩阈值在 75%、85%、90% 提醒。达到 95% 后，若 90% 以来没有工具活动且再等 10 秒仍无工具调用，额度和空间允许时会停止手动轮次，并在同一聊天续接一次。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Text(L(model.contextReminders?.message ?? "上下文提醒已关闭")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Text(L("开启后请在 Codex 设置的 Hooks 中审核并信任新增 Hook，已运行的会话可能需要重新打开。提醒会占用少量上下文；暂不覆盖所有工具。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if let error=model.contextReminders?.error{Text(error).font(.caption).foregroundStyle(.orange)}
@@ -136,7 +136,7 @@ struct MainControlPanelView:View {
             if reminderDraft != nil {
                 Text(L("英文提示词")).font(.headline)
                 TextEditor(text:reminderText(\.prompt)).font(.system(size:12,design:.monospaced)).frame(height:180).accessibilityIdentifier("reminder-prompt")
-                Text(L("完整提示词在启用后的首个有效 Hook、手动提交和压缩后发送；后续工具提醒只发送状态。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text(L("完整提示词在首个有效 Hook、手动提交和压缩后发送。后续每次提醒附一条简短建议。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Text(L("上下文信息嵌入格式")).font(.headline)
                 TextEditor(text:reminderText(\.template)).font(.system(size:12,design:.monospaced)).frame(height:200).accessibilityIdentifier("reminder-template")
                 DisclosureGroup(L("可用占位符")){
@@ -145,7 +145,7 @@ struct MainControlPanelView:View {
                 }
                 Text(L("嵌入频率")).font(.headline)
                 reminderFrequency
-                Text(L("新轮次和压缩后始终提醒。工具完成后：状态变化满足最短间隔，或达到常规间隔且满足调用次数或增量条件，或达到最长间隔时注入。不会为提醒单独启动轮次。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text(L("阈值提醒优先于常规间隔。普通提醒在新轮次、压缩后或符合工具回调频率时发送。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 reminderButtons
                 if reminderDirty{Text(L("尚未保存")).font(.caption).foregroundStyle(.orange)}
                 if !reminderPreview.isEmpty{Text(L("预览不会发送给模型；缺少观测时显示 unknown。")).font(.caption).foregroundStyle(.secondary);Text(reminderPreview).font(.system(size:11,design:.monospaced)).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)}

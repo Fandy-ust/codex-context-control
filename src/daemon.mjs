@@ -8,7 +8,7 @@ import {integrationLog} from './diagnostic-log.mjs';
 import net from 'node:net';
 import {createAccountSwitcher} from './account-switch.mjs';
 import {createQueueAccountSwitch} from './queue-account-switch.mjs';
-import {accountQuotaViews} from './core/account-quota-link.mjs';
+import {accountQuotaViews,localQuotaAccounts,quotaWithSavedSignIns} from './core/account-quota-link.mjs';
 import {accountProcessBlocker,accountProcesses,automaticAccountProcesses,stopAccountProcesses,openAccountDesktop} from './account-processes.mjs';
 import {codexLaunchEnvironment} from './windows-integration.mjs';
 import {accountTaskBlockers} from './core/account-switch-blockers.mjs';
@@ -24,6 +24,7 @@ import {normalizeBudgetCommand} from './core/budget-command.mjs';
 import {CONTROL_API_VERSION,controlOperation} from './contracts/control-api.mjs';
 import {createQuotaManager} from './account-quota.mjs';
 import {createQuotaAnalyticsService} from './quota-analytics-service.mjs';
+import {COST_PERIODS,validCostRange} from './core/token-cost-calendar.mjs';
 import {createCloudSync} from './cloud-sync.mjs';
 import {version,buildId} from './version.mjs';
 import {cleanupOldRuntimes} from './runtime-cleanup.mjs';
@@ -123,12 +124,15 @@ export async function startDaemon() {
   const cloudSync=createCloudSync({home:root,analytics:quotaAnalytics,quotaAccounts:()=>quota.state().accounts,prepare:()=>quota.refresh(true),removeQuotaAccounts:scopes=>quota.removeAccounts(scopes)});
   // Hydrate saved accounts without opening a new ledger in an empty installation.
   if(fs.existsSync(path.join(root,'quota-history.sqlite')))void cloudSync.command({action:'status'}).catch(()=>{});
-  function accountQuotaState(){
-    const value=quota.state(),profiles=cloudSync.state().accounts,result=new Map();
-    for(const profile of profiles){const candidates=value.accounts.filter(a=>profile.scopes?.includes(a.scope));if(profile.quota)candidates.push(profile.quota);if(profile.remoteQuota&&!profile.scopes?.includes(value.accountScope))candidates.push(profile.remoteQuota);candidates.sort((a,b)=>b.updatedAt-a.updatedAt);const account=candidates[0]||{scope:profile.scopes?.[0]||'cloud:'+profile.id,buckets:[],updatedAt:null};if(account)result.set(profile.id,{...account,current:profile.scopes?.includes(value.accountScope)||false,label:profile.customName||profile.label||account.label,email:profile.label||account.label,showQuota:profile.showQuota!==false,creditBaselines:account.remote?account.creditBaselines||{}:value.accounts.find(a=>a.scope===account.scope)?.creditBaselines||{},sourceName:cloudSync.state().deviceList?.find(d=>d.id===account.sourceDevice)?.name});}
+  function observedAccountQuota(value){
+    const {accounts:profiles,deviceList}=cloudSync.state(),result=new Map();
+    for(const profile of profiles){const candidates=value.accounts.filter(a=>profile.scopes?.includes(a.scope));if(profile.quota)candidates.push(profile.quota);if(profile.remoteQuota&&!profile.scopes?.includes(value.accountScope))candidates.push(profile.remoteQuota);candidates.sort((a,b)=>b.updatedAt-a.updatedAt);const account=candidates[0]||{scope:profile.scopes?.[0]||'cloud:'+profile.id,buckets:[],updatedAt:null};if(account)result.set(profile.id,{...account,current:profile.scopes?.includes(value.accountScope)||false,label:profile.customName||profile.label||account.label,email:profile.label||account.label,showQuota:profile.showQuota!==false,creditBaselines:account.remote?account.creditBaselines||{}:value.accounts.find(a=>a.scope===account.scope)?.creditBaselines||{},sourceName:deviceList?.find(d=>d.id===account.sourceDevice)?.name});}
     for(const account of value.accounts)if(!profiles.some(p=>p.scopes?.includes(account.scope)))result.set(account.scope,account);
-    const observed={...value,accounts:[...result.values()].sort((a,b)=>Number(b.current)-Number(a.current)||b.updatedAt-a.updatedAt)};
-    return accountQuotaViews(accountSwitcher.state(),observed).quota;
+    return {...value,accounts:[...result.values()].sort((a,b)=>Number(b.current)-Number(a.current)||b.updatedAt-a.updatedAt)};
+  }
+  function accountQuotaState(){
+    const value=quota.state(),views=accountQuotaViews(accountSwitcher.state(),observedAccountQuota(value));
+    return {...quotaWithSavedSignIns(views),...localQuotaAccounts(accountSwitcher.quotaProfiles(),value)};
   }
   const queueFile=path.join(root,'task-queues.json');
   function queuePeers(id){const ownersForThread=owners.get(id)||[];return ownersForThread.length?ownersForThread:[...bridges.keys()].filter(peer=>supportsTaskQueues(bridges.get(peer)));}
@@ -204,7 +208,7 @@ export async function startDaemon() {
   function defaultModel(){const m=nativeDefaultModel();return extension.enabled()?ceilingModel(m):m;}
   function modelFor(id,slug){const m=store.model(slug??store.data.threads[id]?.model);return extension.enabled()?ceilingModel(m):m;}
   function bridgeReady(b){return !!b&&(extension.enabled()?b.contextCeiling===CONTEXT_CEILING_VERSION&&b.contextCatalogRevision===2:b.contextCeiling!==CONTEXT_CEILING_VERSION);}
-  function runtimeModel(id,slug,extended){const m=store.model(slug??store.data.threads[id]?.model)||nativeDefaultModel();if(typeof extended!=='boolean'){const peers=owners.get(id)||[];extended=peers.length===1?bridges.get(peers[0])?.contextCeiling===CONTEXT_CEILING_VERSION:extension.enabled();}return extended?ceilingModel(m):m;}
+  function runtimeModel(id,slug,extended,{exact=false}={}){const selected=slug??store.data.threads[id]?.model;const m=store.model(selected)||(!exact||!selected?nativeDefaultModel():null);if(typeof extended!=='boolean'){const peers=owners.get(id)||[];extended=peers.length===1?bridges.get(peers[0])?.contextCeiling===CONTEXT_CEILING_VERSION:extension.enabled();}return extended?ceilingModel(m):m;}
   function extensionState(fix=runtimeFix.status()){return extension.status([...bridges.values()],{compatible:!!fix.originalVersion,available:!!nativeDefaultModel()});}
   function publicThread(id,extensionStatus,refreshMetadata=true){const t=store.publicThread(id,owners,{refreshMetadata}),m=modelFor(id,t.model),peers=owners.get(id)||[];const ready=peers.length===0?!!m:peers.length===1&&bridgeReady(bridges.get(peers[0]));return {...t,responseSpeed:runningThread(t)?responseSpeeds.get(id):null,taskQueueSupported:queueSupported(id),taskQueueRestartRequired:queueRestartRequired(id),queueCanLoad:!peers.length&&queueSupported(id),policy:policyForModel(t.policy,m,{revise:false}),...(!ready&&peers.length?{phase:t.ambiguous?'connection_conflict':'extension_pending',message:t.ambiguous?'检测到多个接入进程，请完整重启 Codex':(extensionStatus??extensionState()).message}:{}),modelMetadata:m?Object.fromEntries(['max_context_window','context_window','effective_context_window_percent','context_ceiling','context_compact_ceiling'].map(k=>[k,m[k]]).concat([['context_catalog_ready',ready]])):null};}
   function newChatDefaults(){return clampNewChatDefaults(store.data.newChatDefaults||(extension.enabled()?initialNewChatDefaults:nativeNewChatDefaults),defaultModel());}
@@ -294,18 +298,43 @@ export async function startDaemon() {
       if(p.hook_event_name==='UserPromptSubmit'&&p.turn_id)thread={...thread,turnId:p.turn_id,usageFresh:false};
       return contextReminders.hook(p,thread);
     }
+    if(op==='reportContextCompaction'){
+      if(!bridges.get(peer)?.ids.has(p.id)||owners.get(p.id)?.length!==1||!contextReminders.enabledFor(p.id))return {};
+      const bounded=value=>typeof value==='string'&&value.length>0&&value.length<=180?value:null;
+      const count=value=>Number.isSafeInteger(value)&&value>=0?value:null;
+      const sources=['manager','manager_button','manager_cli','manager_queue_command','manager_queue_guard','manager_input_guard','manager_accounting','native_unattributed'];
+      if(sources.includes(p.source)&&bounded(p.turnId)){
+        contextReminders.recordCompaction(p.id,{turnId:p.turnId,itemId:bounded(p.itemId),source:p.source,
+          operationId:bounded(p.operationId),used:count(p.used),usageAgeMs:count(p.usageAgeMs),sameTurn:typeof p.sameTurn==='boolean'?p.sameTurn:null,
+          compact:count(p.compact),runtimeCompact:count(p.runtimeCompact),window:count(p.window),model:bounded(p.model)});
+      }
+      return {};
+    }
+    if(op==='authorizePressureRecovery'||op==='reportPressureRecovery'){
+      if(!bridges.get(peer)?.ids.has(p.id)||owners.get(p.id)?.length!==1||!contextReminders.enabledFor(p.id))return {};
+      if(op==='reportPressureRecovery'){
+        const states=['protection_deferred','interrupting','interrupted','interrupt_rejected','interrupt_unconfirmed','resumed','continuation_cancelled','continuation_rejected','continuation_unconfirmed'];
+        if(states.includes(p.state)&&typeof p.turnId==='string'&&p.turnId.length<=180&&Number.isSafeInteger(p.used)&&Number.isSafeInteger(p.compact)){
+          contextReminders.recordProtection(p.id,{turnId:p.turnId,state:p.state,used:p.used,compact:p.compact});
+        }
+        return {};
+      }
+      if(!['interrupt','resume'].includes(p.stage)||accountTransition||codexRestore.active||queueAccountAuto.state().busy||creditsProtection.state().busy)return {};
+      const gate=taskQueues.scheduleQuotaGate(p.id),accountScope=quota.state().accountScope;
+      return {allowed:gate.valid&&!gate.blocked&&!!accountScope&&accountScope!=='unidentified',accountScope};
+    }
     if(op==='confirmContextHook'){
       if(!bridges.get(peer)?.ids.has(p.id)||owners.get(p.id)?.length!==1)return {};
       const thread=store.data.threads[p.id];if(thread)contextReminders.confirmHook(p,thread);
       return {};
     }
     if(op==='state')return state(p);
-    if(op==='newChatBudget'){const m=runtimeModel(null,p.model,p.contextCeiling??true);if(!m)throw Error('等待当前模型的原生窗口信息');return {policy:policyForNewChat(newChatDefaults(),m)};}
+    if(op==='newChatBudget'){const m=runtimeModel(null,p.model,p.contextCeiling??true,{exact:true});const defaults=newChatDefaults();return {defaults,policy:newChatDefaultLimits(m)?policyForNewChat(defaults,m):null};}
     if(op==='setNewChatDefaults'){
       const current=newChatDefaults();if(p.expectedRevision!=null&&p.expectedRevision!==current.revision)throw Error('全局默认已被修改，请重新打开设置后保存。');
       store.data.newChatDefaults={...normalizeNewChatDefaults(p,defaultModel()),revision:current.revision+1,updatedAt:Date.now()};if(!extension.enabled()&&store.data.extensionRestore)delete store.data.extensionRestore.defaults;store.save();return newChatDefaults();
     }
-    if(op==='forkBudget'){if(typeof p.id==='string')store.refreshMetadata(false,[p.id]);const m=runtimeModel(p.id,p.model,p.contextCeiling);return {policy:policyForModel(store.data.policies[p.id],runtimeModel(p.id,null,p.contextCeiling)),model:m};}
+    if(op==='forkBudget'){if(typeof p.id==='string')store.refreshMetadata(false,[p.id]);const m=runtimeModel(p.id,p.model,p.contextCeiling,{exact:true});return {policy:policyForModel(store.data.policies[p.id],runtimeModel(p.id,null,p.contextCeiling,{exact:true})),model:m};}
     if(op==='setContextExtension'){
       if(typeof p.enabled!=='boolean')throw Error('开关值无效');
       const previous=extension.enabled(),status=extensionState();if(p.enabled&&(!status.available||!status.compatible))throw Error('当前模型目录或 Codex 版本不支持拓展');
@@ -334,7 +363,7 @@ export async function startDaemon() {
       const previousPolicy=JSON.stringify(store.data.policies[p.id]??null);
       const hadOwner=b.ids.has(p.id);
       b.ids.add(p.id);rebuildOwners();
-      const allowed=['id','name','cwd','model','effort','status','ephemeral','canAcceptDirectInput','observedWindow','expectedWindow','configuredWindow','usageObservedAt','usageInvalidatedAt','lastUsage','freshUsage','usageFresh','phase','message','turnId','revision','observedAt','forkedFromId','threadSource','automaticTask','compensation','appliedBudget','lastTurnStatus','contextEpoch','lastCompletedTurnId','inputEpoch'];
+      const allowed=['id','name','cwd','model','effort','status','ephemeral','canAcceptDirectInput','observedWindow','expectedWindow','configuredWindow','usageObservedAt','usageInvalidatedAt','loadedCompactionThreshold','lastUsage','freshUsage','usageFresh','phase','message','turnId','revision','observedAt','forkedFromId','threadSource','automaticTask','compensation','appliedBudget','lastTurnStatus','contextEpoch','lastCompletedTurnId','inputEpoch'];
       const clean=Object.fromEntries(allowed.filter(k=>Object.hasOwn(p,k)).map(k=>[k,p[k]]));
       if(!Object.hasOwn(clean,'usageFresh'))clean.usageFresh=clean.freshUsage===true;
       if(clean.threadSource!=null&&typeof clean.threadSource!=='string')delete clean.threadSource;
@@ -350,14 +379,21 @@ export async function startDaemon() {
       // their native parent metadata before replying with the auto-apply policy.
       store.refreshMetadata(false,[p.id]);const inherited=store.inheritDiscoveredForks();
       if(!Object.hasOwn(store.data.policies,p.id)&&p.newChatPolicy&&b.newChatDefaultsVersion!=null&&!p.ephemeral&&p.canAcceptDirectInput!==false&&!store.data.threads[p.id].forkedFromId){store.data.policies[p.id]={...persistedNewChatPolicy(p.newChatPolicy,runtimeModel(p.id,clean.model,b.contextCeiling===CONTEXT_CEILING_VERSION)),updatedAt:Date.now()};}
-      store.updateCatalog({...store.data.threads[p.id],...store.metadata.get(p.id)});
+      const thread=store.data.threads[p.id];
+      const budgetModel=runtimeModel(p.id,clean.model,b.contextCeiling===CONTEXT_CEILING_VERSION,{exact:true});
+      if(!p.ephemeral&&p.canAcceptDirectInput!==false&&!thread.forkedFromId&&b.newChatDefaultsVersion!=null&&p.newChatBudgetPending&&thread.newChatBudgetPending==null)thread.newChatBudgetPending=p.newChatBudgetPending;
+      if(thread.newChatBudgetPending&&Number.isSafeInteger(thread.lastUsage?.totalTokens)&&bridgeReady(b)&&newChatDefaultLimits(budgetModel)&&!store.data.policies[p.id]){
+        try{store.data.policies[p.id]={...policyForNewChat(thread.newChatBudgetPending===true?newChatDefaults():thread.newChatBudgetPending,budgetModel),updatedAt:Date.now()};}catch{}
+      }
+      if(thread.newChatBudgetPending&&store.data.policies[p.id])thread.newChatBudgetPending=false;
+      store.updateCatalog({...thread,...store.metadata.get(p.id)});
       Object.assign(store.data.threads[p.id],reconcileWindowConfirmation(store.data.threads[p.id],store.data.policies[p.id],modelFor(p.id)));
       if(inherited||previousPolicy!==JSON.stringify(store.data.policies[p.id]??null))store.save();else store.scheduleSave();
       // Completion still reconciles when monitoring was switched off mid-turn.
       taskQueues.observeThread(selectedThread(p.id));
       observeOperations(p.id);
       void taskQueues.tick();
-      return {policy:bridgeReady(b)?store.data.policies[p.id]||null:null,model:runtimeModel(p.id,clean.model,b.contextCeiling===CONTEXT_CEILING_VERSION)};
+      return {policy:bridgeReady(b)?store.data.policies[p.id]||null:null,model:budgetModel};
     }
     if(op==='preflight') {
       if((owners.get(p.id)||[]).some(peer=>!bridgeReady(bridges.get(peer))))return {code:'runtime_restart_required',allowed:false,message:'请完整退出并重开 Codex，加载修正后的模型目录。',budgetValid:null,evidence:{sufficient:false},execution:{canExecuteNow:false,when:'blocked',blockers:['runtime_restart_required']},registered:false};
@@ -450,7 +486,7 @@ export async function startDaemon() {
         const report=speedReport(params.id,await contextStatistics.speedReport(params.id,params.refresh===true),limit);answer=params.summary===true?{id:report.id,metric:report.metric,comparison:report.comparison,groups:report.groups,notes:report.notes}:report;
       }
       else if(codexRestore.active&&['account-switch','install-update','task-queue','quota-activation'].includes(operation)&&params.action!=='status')throw Error('请先完成或取消 Codex 恢复');
-      else if(operation==='account-switch'){if(queueAccountAuto.state().busy&&params.action!=='status')throw Error('自动切换正在进行，请稍后重试');if(params.action==='preflight')answer={blockers:switchBlockers()};else{const result=await accountSwitcher.command(params);if(params.action==='switch'){passiveQuota.invalidate();quota.invalidate();queueAccountAuto.retarget(params.id);}answer=accountQuotaViews(result,accountQuotaState()).login;}}
+      else if(operation==='account-switch'){if(queueAccountAuto.state().busy&&params.action!=='status')throw Error('自动切换正在进行，请稍后重试');if(params.action==='preflight')answer={blockers:switchBlockers()};else{const result=await accountSwitcher.command(params);if(params.action==='switch'){passiveQuota.invalidate();quota.invalidate();queueAccountAuto.retarget(params.id);}answer=accountQuotaViews(result,observedAccountQuota(quota.state())).login;}}
       else if((accountTransition||queueAccountAuto.state().busy)&&['cloud-sync','quota-activation','task-queue','quota-refresh','quota-credit-baseline'].includes(operation)&&!(operation==='task-queue'&&(params.enabled===false&&['monitoring','continuation','enable','account-switch'].includes(params.action)||['stop','disable-all'].includes(params.action))))throw Error('账号切换正在进行，请稍后重试');
       else if(operation==='codex-backups'){if(accountTransition||queueAccountAuto.state().busy)throw Error('请等待账号切换完成');if(powerProtection.busy&&params.action!=='list')throw Error('正在备份，请稍后重试');if(params.action==='capture'){if(codexRestore.active)throw Error('请先完成或取消恢复');const result=await powerProtection.tick();if(result?.errors?.length)throw Error(result.errors[0].error||'备份失败');answer=codexRestore.list();}else answer=await codexRestore.command(params);}
       else if(operation==='cloud-sync')answer=await cloudSync.command(params);
@@ -464,12 +500,14 @@ export async function startDaemon() {
         if(params.pool!=null&&(typeof params.pool!=='string'||params.pool.length>160))throw Error('Invalid quota pool');
         if(params.model!=null&&(typeof params.model!=='string'||params.model.length>160))throw Error('Invalid quota model');
         if(params.costDate!=null&&(typeof params.costDate!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(params.costDate)||!Number.isFinite(Date.parse(params.costDate))||new Date(params.costDate).toISOString().slice(0,10)!==params.costDate))throw Error('Invalid cost date');
-        if(params.costStart!=null||params.costEnd!=null){if(!Number.isSafeInteger(params.costStart)||!Number.isSafeInteger(params.costEnd)||params.costStart<0||params.costEnd<=params.costStart||params.costEnd-params.costStart>366*86400000||params.costStart>Date.now())throw Error('Invalid cost time range');}
+        const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if(params.costPeriod!=null&&!COST_PERIODS.includes(params.costPeriod))throw Error('Invalid cost period');
+        if((params.costStart!=null||params.costEnd!=null)&&!validCostRange(params.costPeriod,params.costStart,params.costEnd,timeZone))throw Error('Invalid cost time range');
         if(params.outlookSmoothing!=null&&![0,3,5,9].includes(params.outlookSmoothing))throw Error('Invalid smoothing window');
         if(params.outlookOverlayCount!=null&&(!Number.isSafeInteger(params.outlookOverlayCount)||params.outlookOverlayCount<1||params.outlookOverlayCount>12))throw Error('Invalid overlay cycle count');
         if(params.outlookStart!=null||params.outlookEnd!=null){if(!Number.isSafeInteger(params.outlookStart)||!Number.isSafeInteger(params.outlookEnd)||params.outlookStart<0||params.outlookEnd<=params.outlookStart||params.outlookEnd-params.outlookStart>366*86400000)throw Error('Invalid outlook time range');}
         if(root===defaultRoot())await quota.refresh(params.refresh===true).catch(()=>{});
-        answer=await quotaAnalytics.report({days:params.days??28,scope:params.scope,pool:params.pool,model:params.model,outlookOverlayCount:params.outlookOverlayCount,outlookSmoothing:params.outlookSmoothing,outlookStart:params.outlookStart,outlookEnd:params.outlookEnd,costDate:params.costDate,costStart:params.costStart,costEnd:params.costEnd,refresh:params.refresh===true,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone});
+        answer=await quotaAnalytics.report({days:params.days??28,scope:params.scope,pool:params.pool,model:params.model,outlookOverlayCount:params.outlookOverlayCount,outlookSmoothing:params.outlookSmoothing,outlookStart:params.outlookStart,outlookEnd:params.outlookEnd,costDate:params.costDate,costStart:params.costStart,costEnd:params.costEnd,costPeriod:params.costPeriod,refresh:params.refresh===true,timeZone});
       }
       else if(operation==='shutdown'){if(Object.values(store.data.threads).some(t=>t.phase==='reloading'))throw Error('A budget transaction is still active');answer={ok:true};setTimeout(shutdown,100).unref();}
       else if(operation==='check-update')answer=await updater.check(true);

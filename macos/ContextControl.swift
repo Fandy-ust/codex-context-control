@@ -59,9 +59,12 @@ struct ContextReminderConfig:Codable,Equatable {var prompt:String;var template:S
 struct ContextReminderDefaults:Decodable {let config:ContextReminderConfig}
 struct ContextReminderPreview:Decodable {let text:String}
 struct ContextDevelopmentNotifications:Decodable {
-    struct Event:Decodable {let kind:String;let id:String?;let at:Double?;let state:String?;let trigger:String?;let delivery:String?;let planner:String?;let plannerTruncated:Bool?;let growth:Int?;let window:Int?;let compact:Int?;let waiting:Bool?;let used:Int?;let includePrompt:Bool?
+    struct Event:Decodable {let kind:String;let id:String?;let at:Double?;let state:String?;let trigger:String?;let delivery:String?;let planner:String?;let plannerTruncated:Bool?;let growth:Int?;let window:Int?;let compact:Int?;let waiting:Bool?;let used:Int?;let includePrompt:Bool?;let milestone:Int?;let source:String?;let turnId:String?;let operationId:String?;let nativeTrigger:String?;let usageAgeMs:Int?;let sameTurn:Bool?;let runtimeCompact:Int?;let model:String?
         var logTitle:String{
+            if let milestone{return L("压缩阈值 {0}% 提醒",milestone)}
             switch kind {
+            case "protection":return L("95% 上下文保护")
+            case "native-compaction":return L("运行时已压缩")
             case "hook-error":return L("上下文提醒 Hook 执行失败")
             case "expand":return L("扩容请求")
             case "compact":return L("原生压缩请求")
@@ -70,11 +73,21 @@ struct ContextDevelopmentNotifications:Decodable {
         }
         var logDetail:String{
             let triggers=["UserPromptSubmit":"提交消息","PostCompact":"压缩后","first":"首次工具回调","settings":"设置已更新","state":"状态变化","growth":"上下文增量","calls":"工具调用次数","interval":"达到最长间隔"]
-            let states=["accepted":"已接受","waiting_for_idle":"等待空闲","executing":"执行中","awaiting_readback":"等待读回","confirmed":"已确认","completed":"已完成","failed":"失败","blocked":"暂缓","cancelled":"已取消","superseded":"已被替代","expired":"已过期","outcome_unknown":"结果未知"]
-            let detail=kind=="expand" ? L("目标窗口 {0} · 压缩阈值 {1}",window?.formatted() ?? "—",compact?.formatted() ?? "—") : kind=="reminder" ? L("估计 {0} tokens",used?.formatted() ?? "—") : ""
-            let meta=trigger=="growth" ? L("上下文增量 +{0} tokens",growth?.formatted() ?? "—") : L(triggers[trigger ?? ""] ?? states[state ?? ""] ?? "")
+            let states=["accepted":"已接受","waiting_for_idle":"等待空闲","executing":"执行中","awaiting_readback":"等待读回","confirmed":"已确认","completed":"已完成","failed":"失败","blocked":"暂缓","cancelled":"已取消","superseded":"已被替代","expired":"已过期","outcome_unknown":"结果未知","protection_deferred":"续接条件不足，未停止","interrupting":"正在停止当前轮次","interrupted":"已停止当前轮次","interrupt_rejected":"停止请求被拒绝","interrupt_unconfirmed":"停止结果未知","resumed":"已在原聊天续接","continuation_cancelled":"已取消续接","continuation_rejected":"续接请求被拒绝","continuation_unconfirmed":"续接结果未知"]
+            let detail=kind=="expand" ? L("目标窗口 {0} · 压缩阈值 {1}",window?.formatted() ?? "—",compact?.formatted() ?? "—") : ["reminder","protection","native-compaction"].contains(kind) ? L("估计 {0} tokens",used?.formatted() ?? "—") : ""
+            let sources=["manager":"由 Context Manager 请求","manager_button":"App 手动压缩按钮","manager_cli":"Context Manager CLI","manager_queue_command":"队列压缩指令","manager_queue_guard":"队列提交前保护","manager_input_guard":"发送前容量保护","manager_accounting":"轮次结束用量保护"]
+            let compactionSource=nativeTrigger=="auto" ? "Codex 自动压缩" : sources[source ?? ""] ?? (nativeTrigger=="manual" ? "Codex 手动压缩":"来源未标明")
+            let meta=kind=="native-compaction" ? L(compactionSource) : trigger=="growth" ? L("上下文增量 +{0} tokens",growth?.formatted() ?? "—") : L(triggers[trigger ?? ""] ?? states[state ?? ""] ?? "")
             let received=delivery=="accepted" ? L("Codex 已接收") : delivery=="returned" ? L("已返回给 Codex，未收到确认") : ""
-            return [detail,meta,received].filter{!$0.isEmpty}.joined(separator:" · ")
+            let summary=[meta,detail,received].filter{!$0.isEmpty}.joined(separator:" · ")
+            guard kind=="native-compaction" else{return summary}
+            let evidence=[nativeTrigger != nil ? L("来源由 PostCompact 确认"):nil,model,
+                          compact.map{L("管理阈值 {0}",$0.formatted())},
+                          runtimeCompact.map{L("原生阈值 {0}",$0.formatted())},
+                          window.map{L("读回窗口 {0}",$0.formatted())},
+                          usageAgeMs.map{L(sameTurn==true ? "本轮采样，距压缩记录约 {0} 秒":"其他轮次采样，距压缩记录约 {0} 秒",$0/1000)},
+                          turnId.map{L("轮次 {0}",$0)},operationId.map{L("操作 {0}",$0)}].compactMap{$0}
+            return evidence.isEmpty ? summary : summary+"\n"+evidence.joined(separator:" · ")
         }
         var message:String?{
             switch kind {
@@ -96,9 +109,10 @@ struct UpdateState:Decodable,Equatable {let currentVersion:String;let available:
 struct QuotaWindow:Decodable,Equatable {let usedPercent:Double;let remainingPercent:Double;let windowDurationMins:Int?;let resetsAt:Int?}
 struct QuotaBucket:Decodable,Equatable,Identifiable {let id:String;let name:String;let primary:QuotaWindow?;let secondary:QuotaWindow?;let hasCredits:Bool?;let unlimitedCredits:Bool?;let creditBalance:String?}
 struct CreditBaseline:Decodable,Equatable {let last:Double;let baseline:Double}
-struct QuotaAccount:Decodable,Equatable,Identifiable {var id:String{scope};let scope:String;let label:String?;let current:Bool;let showQuota:Bool?;let loginId:String?;let remote:Bool?;let sourceName:String?;let buckets:[QuotaBucket];let updatedAt:Int?;let creditBaselines:[String:CreditBaseline?]?}
+struct QuotaAccount:Decodable,Equatable,Identifiable {var id:String{scope};let scope:String;let label:String?;let current:Bool;let showQuota:Bool?;let loginId:String?;let awaitingQuota:Bool?;let remote:Bool?;let sourceName:String?;let buckets:[QuotaBucket];let updatedAt:Int?;let creditBaselines:[String:CreditBaseline?]?}
+struct LocalQuotaAccount:Decodable,Equatable,Identifiable {let id:String;let label:String;let plan:String?;let subscriptionExpiresAt:Int?;let current:Bool;let buckets:[QuotaBucket];let updatedAt:Int?}
 struct QuotaDisplayFallback:Decodable,Equatable {let buckets:[QuotaBucket];let creditBaselines:[String:CreditBaseline?];let updatedAt:Int?}
-struct QuotaState:Decodable,Equatable {let accounts:[QuotaAccount]?;let resetNotification:QuotaResetEvent?;let creditBaselines:[String:CreditBaseline?]?;let buckets:[QuotaBucket];let updatedAt:Int?;let loading:Bool;let stale:Bool;let displayStale:Bool?;let error:String?;let displayFallback:QuotaDisplayFallback?;var presentationStale:Bool {displayStale ?? stale};var displayBuckets:[QuotaBucket]{buckets.isEmpty ? displayFallback?.buckets ?? [] : buckets}}
+struct QuotaState:Decodable,Equatable {let accounts:[QuotaAccount]?;let localAccounts:[LocalQuotaAccount]?;let localQuotaMatchesCurrent:Bool?;let accountSwitchBusy:Bool?;let resetNotification:QuotaResetEvent?;let creditBaselines:[String:CreditBaseline?]?;let buckets:[QuotaBucket];let updatedAt:Int?;let loading:Bool;let stale:Bool;let displayStale:Bool?;let error:String?;let displayFallback:QuotaDisplayFallback?;var presentationStale:Bool {displayStale ?? stale};var displayBuckets:[QuotaBucket]{buckets.isEmpty ? displayFallback?.buckets ?? [] : buckets}}
 struct ControlCapabilities:Decodable {let visibleBudget:Bool?;let quotaAnalytics:Bool?;let creditBaseline:Bool?}
 struct SidebarProject:Decodable,Equatable,Identifiable {let id:String;let name:String;let roots:[String];let threadIds:[String]}
 struct ChatSidebar:Decodable,Equatable {let projects:[SidebarProject];let standaloneThreadIds:[String]}
@@ -422,7 +436,7 @@ struct ServiceSettings: Decodable {let node:String}
 
 func formatted(_ n:Int?) -> String {guard let n else{return L("待观测")};return n.formatted()+" tokens"}
 func phaseName(_ value:String?, connected:Bool = false) -> String {
-    switch value {case "connection_conflict":return L("接入进程冲突");case "extension_pending":return L("等待重开 Codex");case "compacting":return L("正在保护性压缩");case "confirmed":return L("窗口已确认");case "awaiting_runtime_confirmation":return L("预算已加载 · 待确认");case "reloading":return L("正在应用");case "waiting_for_idle","queued":return L("等待轮次结束");case "needs_compaction":return L("需要先压缩");case "needs_observation":return L("等待用量记录");case "error","mismatch":return L("需要处理");case "saved":return L("已保存");default:return L(connected ? "已接入":"尚未接入")}
+    switch value {case "connection_conflict":return L("接入进程冲突");case "extension_pending":return L("等待重开 Codex");case "compacting":return L("正在保护性压缩");case "confirmed":return L("窗口已确认");case "awaiting_runtime_confirmation":return L("预算已加载 · 待确认");case "reloading":return L("正在应用");case "waiting_for_idle","queued":return L("等待轮次结束");case "needs_compaction":return L("需要先压缩");case "needs_observation":return L("等待用量记录");case "metadata_missing":return L("等待模型目录");case "error","mismatch":return L("需要处理");case "saved":return L("已保存");default:return L(connected ? "已接入":"尚未接入")}
 }
 
 enum PanelStyle {
@@ -824,6 +838,7 @@ struct ContentView: View {
                 QuotaAnalyticsView(model:model,onBack:{model.showQuotaAnalytics=false})
             } else {
         HSplitView {
+            GeometryReader{geometry in
             VStack(alignment:.leading,spacing:14){
                 HStack(spacing:7){
                     Circle().fill((model.serviceAvailable && model.bridgeCount>0) ? Color.green:Color.gray).frame(width:7,height:7)
@@ -845,8 +860,9 @@ struct ContentView: View {
                 .help((model.serviceAvailable && model.bridgeCount>0) ? L("已连接 Codex"):L("等待 Codex 连接"))
                 ProjectChatSidebar(model:model).frame(maxHeight:.infinity).padding(.trailing,-14)
 
-                QuotaSidebarView(model:model,open:{controlTab="quota";showControlPanel=true})
-            }.padding().frame(minWidth:310,idealWidth:340,maxWidth:380).background(PanelStyle.background)
+                QuotaSidebarView(model:model,availableHeight:geometry.size.height,open:{controlTab="quota";showControlPanel=true})
+            }.padding()
+            }.frame(minWidth:310,idealWidth:340,maxWidth:380).background(PanelStyle.background)
             Group {
             ScrollView {
                 VStack(alignment:.leading,spacing:24){

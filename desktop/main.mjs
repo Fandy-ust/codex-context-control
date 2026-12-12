@@ -1,6 +1,6 @@
 import {openAccountDesktop} from '../src/account-processes.mjs';
 import {DEFAULT_REMINDER_CONFIG,normalizeReminderConfig,renderReminderConfig} from '../src/core/context-reminder-config.mjs';
-import {accountQuotaViews} from '../src/core/account-quota-link.mjs';
+import {accountQuotaViews,localQuotaAccounts,quotaWithSavedSignIns} from '../src/core/account-quota-link.mjs';
 import {openAccountBrowser} from './account-browser.mjs';
 import {createResetNotifier} from './quota-reset-notifications.mjs';
 import {createQuotaActivation} from '../src/quota-activation.mjs';
@@ -37,7 +37,7 @@ const {resolveLanguage,languagePreference,localize,L}=await import('../src/local
 if(process.platform==='win32')app.commandLine.appendSwitch('lang',resolveLanguage(languagePreference())==='zh'?'zh-CN':'en-US');
 const {demoState,demoStatistics}=await import('./demo.mjs');
 const demoCloudCredentials={};
-let demoLogins={profiles:[{id:'a'.repeat(32),email:'work@example.com',name:'Work',workspace:'demo-work',plan:'plus'},{id:'b'.repeat(32),email:'personal@example.com',name:'Personal',workspace:'demo-personal',plan:'plus'}],activeId:'a'.repeat(32),busy:false,restartRequired:false,job:null};
+let demoLogins={profiles:[{id:'a'.repeat(32),email:'work@example.com',name:'Work',workspace:'demo-work',plan:'plus',subscriptionExpiresAt:Date.now()+14*86400000},{id:'b'.repeat(32),email:'personal@example.com',name:'Personal',workspace:'demo-personal',plan:'plus',subscriptionExpiresAt:Date.now()+28*86400000}],activeId:'a'.repeat(32),busy:false,restartRequired:false,job:null};
 let demoCloud={deviceName:'Demo workstation',statisticsMode:'current',excludedAccounts:[],excludedSyncAccounts:[],excludedDevices:[],accounts:[{id:'a'.repeat(32),label:'work@example.com',customName:'Work',current:true},{id:'b'.repeat(32),label:'personal@example.com',current:false}],deviceList:[],enabled:false,provider:'repository',repository:'',gistId:'',intervalMinutes:15,startup:true,deviceId:'00000000000000000000000000000000',error:null,running:false};
 const demoQueues=demo?createTaskQueues({quota:{state:()=>({...demoState.quota,updatedAt:Date.now()}),refresh:async()=>{}},thread:id=>demoState.threads.find(t=>t.id===id),start:async(id,task)=>{const chat=demoState.threads.find(t=>t.id===id);chat.status='active';chat.automaticTask={executionId:task.executionId,status:'running'};},interrupt:async(id)=>{const chat=demoState.threads.find(t=>t.id===id);chat.status='idle';if(chat.automaticTask)chat.automaticTask.status='interrupted';}}):null;
 const demoActivation=demo?createQuotaActivation({quota:{state:()=>({...demoState.quota,updatedAt:Date.now()}),refresh:async()=>{}},probe:async()=>{}}):null;
@@ -78,6 +78,7 @@ app.on('activate',()=>showMain());
 let demoBackupJob=null;
 const demoBackupPoints=[{id:'recent:1793290000000-aabbccdd',at:new Date().toISOString(),tier:'recent',files:[{name:'config.toml',bytes:8511},{name:'.codex-global-state.json',bytes:123603},{name:'state_5.sqlite',bytes:3670016}],bytes:3802130}];
 let demoAccountAuto={enabled:false,busy:false,phase:'idle',message:'',lastSwitchAt:0};
+let demoLoginNumber=0;
 const demoQueueState=()=>({...demoQueues.list(),accountSwitch:demoAccountAuto});
 async function api(action,params={}){
   if(demo){
@@ -87,7 +88,11 @@ async function api(action,params={}){
       if(params.action==='rename'){demoLogins.profiles.find(p=>p.id===params.id).name=params.name;}
       if(params.action==='remove'){demoLogins.profiles=demoLogins.profiles.filter(p=>p.id!==params.id);}
       if(params.action==='switch'){demoLogins.activeId=params.id;demoLogins.job={status:'switched'};}
-      if(params.action==='login'){demoLogins.profiles.push({id:'c'.repeat(32),email:'added@example.com',name:params.name||'',workspace:'demo-added',plan:'plus'});demoLogins.job={status:'completed'};}
+      if(params.action==='login'){
+        const number=++demoLoginNumber;
+        demoLogins.profiles.push({id:number.toString(16).padStart(32,'0'),email:`added-${number}@example.com`,name:params.name||'',workspace:`demo-added-${number}`,plan:'plus'});
+        demoLogins.job={status:'completed'};
+      }
       return structuredClone(accountQuotaViews(demoLogins,demoState.quota).login);
     }
     if(action==='cloud-sync'){
@@ -95,11 +100,14 @@ async function api(action,params={}){
       if(params.action==='rename-account'){const p=demoCloud.accounts.find(p=>p.id===params.id);p.customName=params.name.trim();demoState.quota.accounts.find(a=>a.scope==='account:'+p.id).label=p.customName||p.label;}
       if(params.action==='delete-account'){demoCloud.accounts=demoCloud.accounts.filter(p=>p.id!==params.id);demoState.quota.accounts=demoState.quota.accounts.filter(p=>p.scope!=='account:'+params.id);}
       if(params.action==='credential')return {value:demoCloudCredentials[params.field]||''};if(['configure','save-and-sync'].includes(params.action)){const {token,key,action,claimLegacy,...value}=params;if(token)demoCloudCredentials.token=token;if(key)demoCloudCredentials.key=key;demoCloud={...demoCloud,...value,hasToken:!!token||demoCloud.hasToken,hasKey:!!key||demoCloud.hasKey};}if(params.action==='create-gist')demoCloud.gistId='a'.repeat(32);if(['sync','save-and-sync'].includes(params.action)){demoCloud.enabled=true;demoCloud.lastSuccess=Date.now();demoCloud.devices=5;}return structuredClone(demoCloud);}
-    if(action==='state')return structuredClone({...demoState,quota:accountQuotaViews(demoLogins,demoState.quota).quota,quotaActivation:demoActivation.state(),taskQueues:demoQueueState()});
+    if(action==='state'||action==='quota-refresh'){
+      const views=accountQuotaViews(demoLogins,demoState.quota);
+      const quota={...quotaWithSavedSignIns(views),...localQuotaAccounts({profiles:demoLogins.profiles},demoState.quota)};
+      return structuredClone(action==='state'?{...demoState,quota,quotaActivation:demoActivation.state(),taskQueues:demoQueueState()}:quota);
+    }
     if(action==='quota-activation')return demoActivation.command(params);
     if(action==='task-queue'){if(params.action==='account-switch')demoAccountAuto={...demoAccountAuto,enabled:params.enabled};else demoQueues.command(params);return demoQueueState();}
     if(action==='statistics')return structuredClone({...demoStatistics,threadId:params.id});
-    if(action==='quota-refresh')return structuredClone(demoState.quota);
     if(action==='quota-analytics')return demoQuotaAnalytics(params);
     if(action==='policy'){const t=demoState.threads.find(t=>t.id===params.id);if(t){t.policy={...params.policy,enabled:true,revision:(t.policy?.revision||0)+1};t.phase='saved';}return {ok:true};}
     if(action==='defaults'){Object.assign(demoState.newChatDefaults,params);return demoState.newChatDefaults;}
@@ -169,7 +177,8 @@ function ensureUiService(){
   return serviceStart??=ensureDaemon().finally(()=>{serviceStart=undefined;});
 }
 function createWindow(menu=false){
-  const win=new BrowserWindow({width:menu?400:1080,height:menu?450:760,minWidth:menu?320:960,minHeight:menu?180:670,show:false,frame:!menu,resizable:!menu,skipTaskbar:menu,alwaysOnTop:menu,backgroundColor:'#181818',title:'Context Manager',icon:path.join(repo,'macos/Assets/ContextManager.png'),webPreferences:{preload:path.join(here,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
+  const height=menu?450:Math.min(920,screen.getPrimaryDisplay().workAreaSize.height);
+  const win=new BrowserWindow({width:menu?400:1080,height,minWidth:menu?320:960,minHeight:menu?180:Math.min(670,height),show:false,frame:!menu,resizable:!menu,skipTaskbar:menu,alwaysOnTop:menu,backgroundColor:'#181818',title:'Context Manager',icon:path.join(repo,'macos/Assets/ContextManager.png'),webPreferences:{preload:path.join(here,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
   win.setMenuBarVisibility(false);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   win.webContents.on('will-navigate',event=>event.preventDefault());
   win.webContents.on('render-process-gone',(_e,details)=>{console.error('UI process exited:',details.reason);if(!quitting)win.reload();});
@@ -377,6 +386,12 @@ if(args.includes('--quit')){app.quit();}else{
       if(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR)fs.writeFileSync(path.join(path.resolve(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR),'quota-activation.png'),(await main.webContents.capturePage()).toPNG());
       const appearance=await main.webContents.executeJavaScript('window.__contextAppearanceSmoke()');if(!appearance.ok)throw Error(JSON.stringify(appearance));console.log('APPEARANCE_SMOKE '+JSON.stringify(appearance));
       const settingsSmoke=await main.webContents.executeJavaScript('window.__contextSettingsSmoke()');if(!settingsSmoke.ok)throw Error(JSON.stringify(settingsSmoke));console.log('SETTINGS_SMOKE '+JSON.stringify(settingsSmoke));
+      if(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR){
+        await main.webContents.executeJavaScript("document.querySelector('#toast').style.display='none';window.__contextSettingsPreview('quota')");
+        await new Promise(resolve=>setTimeout(resolve,100));
+        fs.writeFileSync(path.join(path.resolve(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR),'account-quota-settings.png'),(await main.webContents.capturePage()).toPNG());
+        await main.webContents.executeJavaScript("document.querySelector('.settings-close').click()");
+      }
       if(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR)for(const tab of ['general','defaults','automation','activation','cloud','backups','experimental','about','accounts','queues']){
         await main.webContents.executeJavaScript(`window.__contextSettingsPreview(${JSON.stringify(tab)})`);await new Promise(r=>setTimeout(r,80));
         fs.writeFileSync(path.join(path.resolve(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR),'settings-'+tab+'.png'),(await main.webContents.capturePage()).toPNG());

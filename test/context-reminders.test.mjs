@@ -64,7 +64,7 @@ test('opt-out persists immediately even when external edits prevent hook removal
 test('short informational reminders distinguish loaded budgets and targets; parallel tool completions are coalesced',()=>fixture(({create,clock,advance})=>{
   const manager=create();manager.setEnabled(true);manager.setChatEnabled("chat",true);const t=thread(clock());
   const output=manager.hook(event('UserPromptSubmit'),t);assert.deepEqual(Object.keys(output),['hookSpecificOutput']);assert.match(text(output),/400,000/);assert.match(text(output),/350,000/);assert.match(text(output),/234,000/);assert.match(text(output),/chat show current --summary/);assert.ok(text(output).length<3000);
-  assert.match(text(output),/Keep the loaded budget unchanged by default/);assert.match(text(output),/at most 100K per adjustment/);assert.match(text(output),/Consider early compaction at a natural checkpoint/);assert.match(text(output),/If the remaining work fits, finish and deliver/);assert.doesNotMatch(text(output),/[\u3400-\u9fff]/);
+  assert.match(text(output),/Keep the loaded budget unchanged by default/);assert.match(text(output),/at most 100K per adjustment/);assert.match(text(output),/Prefer keeping history/);assert.match(text(output),/If the remaining work fits, finish and deliver/);assert.doesNotMatch(text(output),/[\u3400-\u9fff]/);
   for(let n=0;n<8;n++)assert.deepEqual(manager.hook(event('PostToolUse',{tool_use_id:'tool-'+n}),t),{});
   advance(31000);const update=text(manager.hook(event('PostToolUse',{tool_use_id:'next'}),t));assert.match(update,/Context Manager status/);assert.doesNotMatch(update,/Context Planner|chat show|450K/);
   assert.deepEqual(manager.hook(event('PostToolUse',{tool_use_id:'next'}),t),{});
@@ -137,4 +137,57 @@ test('editing, toggling or restarting reminders cannot revive pre-compaction usa
   t.usageInvalidatedAt=clock();manager.setEnabled(false);manager.setEnabled(true);assert.match(text(manager.hook(event(),t)),/room after reserve: unknown/);
   assert.match(text(create().hook(event(),t)),/room after reserve: unknown/);
   advance(1);t.usageObservedAt=clock();assert.match(text(manager.hook(event('UserPromptSubmit'),t)),/234,000/);
+}));
+
+test('fresh milestones bypass throttling once per compaction cycle and every reminder contains a short instruction',()=>fixture(({create,clock,advance})=>{
+  const manager=create();manager.setEnabled(true);manager.setChatEnabled('chat',true);
+  const at=(used,fields={})=>({...thread(clock()),lastUsage:{totalTokens:used},...fields});
+  const call=(key,used,fields)=>text(manager.hook(event('PostToolUse',{tool_use_id:key}),at(used,fields)));
+  assert.match(call('start',100000),/Next step:/);
+  assert.match(call('75',262500),/Reached 75% of the loaded automatic compaction threshold/);
+  assert.equal(call('75-again',269500),'');
+  assert.match(call('85',297500),/Reached 85%/);
+  assert.match(call('90',315000),/Reached 90%/);
+  assert.equal(call('90-again',330000),'');
+  assert.equal(manager.log('chat').filter(e=>e.milestone).length,3);
+
+  const next={turnId:'next'};
+  const sameCycle=manager.hook(event('PostToolUse',{turn_id:'next',tool_use_id:'next'}),at(320000,next));
+  assert.doesNotMatch(text(sameCycle),/Reached 90%/);
+  advance(1);
+  manager.hook(event('PostCompact',{turn_id:'next'}),at(320000,next));
+  advance(1);
+  assert.match(text(manager.hook(event('PostToolUse',{turn_id:'next',tool_use_id:'after-compact'}),at(320000,next))),/Reached 90%/);
+  assert.equal(manager.log('chat').filter(e=>e.milestone===90).length,2);
+  advance(1);
+  assert.doesNotMatch(call('stale',333000,{usageObservedAt:clock()-121000,loadedCompactionThreshold:340000}),/Reached/);
+}));
+
+test('compaction log combines Hook and runtime evidence in either order without merging distinct compactions',()=>fixture(({create,clock,advance})=>{
+  const manager=create();manager.setEnabled(true);manager.setChatEnabled('chat',true);
+  const t=thread(clock()),compactions=()=>manager.log('chat').filter(event=>event.kind==='native-compaction');
+  manager.recordCompaction('chat',{turnId:'turn',itemId:'item-1',source:'native_unattributed',used:330000,runtimeCompact:350000});
+  manager.hook(event('PostCompact',{trigger:'auto'}),t);
+  advance(1000);
+  manager.hook(event('PostCompact',{trigger:'manual'}),t);
+  manager.recordCompaction('chat',{turnId:'turn',itemId:'item-2',source:'manager_button'});
+  manager.recordCompaction('chat',{turnId:'turn',itemId:'item-2',source:'manager_button'});
+  assert.deepEqual(compactions().map(e=>[e.itemId,e.nativeTrigger,e.source,e.used]),[
+    ['item-2','manual','manager_button',undefined],['item-1','auto','native_unattributed',330000]]);
+  assert.deepEqual(manager.hook(event('PostCompact',{trigger:'auto',turn_id:'next'}),t),{});
+  assert.equal(compactions()[0].turnId,'next');
+  assert.equal(compactions()[0].nativeTrigger,'auto');
+  assert.deepEqual(manager.hook(event('PostCompact',{trigger:'manual',agent_id:'child'}),t),{});
+  assert.equal(compactions().length,3);
+}));
+
+test('the previous stock planner adopts the new guidance while edits and frequency are preserved',()=>fixture(({create,home})=>{
+  const old=DEFAULT_REMINDER_CONFIG.prompt.replace(/Prefer keeping history\.[^\n]+/,
+    'Consider early compaction at a natural checkpoint when substantial work remains and most of the accumulated detail is no longer needed or can be recovered from files or source references. If the remaining work fits, finish and deliver. If the next phase still depends on detailed history, keep it and consider the smallest sufficient expansion. Low headroom alone is not a reason to compact. If you request compaction, end the turn at the checkpoint rather than polling for it.');
+  const file=path.join(home,'context-reminders.json'),saved=prompt=>fs.writeFileSync(file,JSON.stringify({config:{prompt,frequency:{toolCalls:19}}}));
+  const manager=create();saved(old);
+  assert.equal(manager.status().config.prompt,DEFAULT_REMINDER_CONFIG.prompt);
+  assert.equal(manager.status().config.frequency.toolCalls,19);
+  saved(old+'\nUser customization.');
+  assert.equal(manager.status().config.prompt,old+'\nUser customization.');
 }));

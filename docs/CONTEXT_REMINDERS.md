@@ -8,7 +8,7 @@ context automatically** below the budget controls to opt in each chat, or
 enable **Manage context automatically for all chats** in Experimental settings.
 The all-chats mode defaults to off. It covers existing and new eligible chats,
 including forks, with per-chat opt-outs. Turning it off restores individual
-opt-ins. Turning the feature switch off pauses all reminders and preserves
+opt-ins. Turning the feature switch off pauses reminders and recovery and preserves
 choices. Review and trust these hooks in Codex Settings → Hooks (or `/hooks`
 in the CLI), then reopen the target session if it has already loaded its hooks.
 The manager never writes hook trust records. Merely enabling the switch is not
@@ -50,7 +50,7 @@ Custom prompts can replace the default 100K guidance for controlled experiments.
 The preview includes both the status box and the full English prompt. In live
 use the full prompt is sent at the first eligible hook after enabling, on
 manual submission and after compaction. Later tool updates and Context Manager
-scheduled handoffs send status only. Enabling during work can therefore deliver
+scheduled handoffs add a short next-step suggestion to the status. Enabling during work can therefore deliver
 the full prompt on the next supported tool completion without starting a turn. A manual
 submission is the start boundary; the hook does not infer task changes from text.
 Use Restore defaults and Save to adopt the new defaults over a saved custom configuration.
@@ -76,6 +76,30 @@ tool completions emit after a pressure/budget change (at least 5 seconds apart),
 or after 30 seconds and 6 calls / 20K observed growth, or after 2 minutes. These
 are initial experimental defaults, not a claim of optimal model performance.
 The controller retains at most 128 chat entries and 64 recent tool IDs per chat.
+A fresh observation on an eligible hook can trigger a reminder at 75%, 85% or 90%
+of the loaded automatic compaction threshold. The milestones override regular
+spacing and rearm after compaction or a loaded budget change. If usage jumps
+past several thresholds, only the highest crossed milestone is sent.
+
+At 95%, the bridge can interrupt an opted-in manual turn when it has observed
+no tool activity since 90% and no activity during a further ten seconds. It
+requires a fresh usage event for that turn, a known loaded threshold, room for
+a short follow-up and an identified account with available quota. After the
+native runtime acknowledges the interrupt and reports that exact turn stopped,
+the bridge submits a short continuation prompt in the same chat at most once.
+User input, a changed budget or account, pending approvals, native compaction,
+or uncertain delivery can prevent recovery. The bridge relies on usage events
+emitted by Codex, so it cannot detect pressure between samples. The log records
+protection outcomes and completed native compactions. The installed Codex
+PostCompact hook reports whether the trigger was automatic or manual. The bridge
+adds matched App button, CLI, queue, input guard and post-turn accounting sources.
+When available, entries also include the model, turn and operation IDs,
+latest usage sample and its age, observed window, and manager and configured
+native thresholds. A sample can predate compaction by one or more requests.
+This evidence can help explain when Codex compacted. Older entries and events
+without hook or request evidence can have unknown sources. The bridge ignores
+the superseded usage sample after a confirmed compaction when checking the
+next submission, until a new sample becomes available.
 
 Messages report the latest estimate, loaded capacity/threshold, reserved room
 and a separately labelled unconfirmed target, plus the existing Context Manager
@@ -86,7 +110,7 @@ unknown; cumulative billed tokens are never used as context occupancy. The
 notices reinforce the original task and acceptance criteria rather than adding
 general planning work.
 
-The English adjustment guidance defaults to keeping the loaded budget. It asks
+The English adjustment guidance favors preserving history and avoiding compaction when a small, safe adjustment or smaller tool results will suffice. It defaults to keeping the loaded budget and asks
 for fresh occupancy evidence and expected growth through a concrete checkpoint
 before any change. Without explicit user authorization, each increase is at most
 100K. Increases must not be chained to stockpile capacity. Finish and

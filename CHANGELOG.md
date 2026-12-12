@@ -1,3 +1,35 @@
+## 0.28.15
+
+- Remove the saved sign-in count limit and show newly saved accounts in the sidebar with quick switching while they await their first quota reading.
+- Open a taller main window on Windows and macOS, and scroll the account list independently to preserve room for chats.
+
+## 0.28.14
+
+- Show completed compaction sources in the Windows and macOS chat logs. Correlate Codex PostCompact triggers with App requests and include the available token sample, configured thresholds and turn ID.
+- Discard pre-compaction usage for subsequent input guards. Prefer preserving history and checking a small budget expansion at a safe boundary before requesting compaction.
+
+## 0.28.13
+
+- Send a short next-step prompt with each context reminder and add milestones at 75%, 85%, and 90% of the loaded auto-compaction threshold.
+- When automatic context management is enabled, protect eligible manual turns at 95% after tool inactivity. Verify the native interruption and resume once in the same chat when quota and room allow. Record protection outcomes and completed native compactions in the chat log.
+
+## 0.28.12
+
+- Show membership expiration for locally available sign-ins and list saved accounts with their last local quota snapshot in Account quota settings on Windows and macOS. Remove redundant quota settings descriptions.
+
+## 0.28.11
+
+- Keep manual messages moving when model metadata or token-usage evidence is temporarily unavailable. Apply deferred budgets at an idle boundary after validation.
+- Save a local copy of confirmed unsent input and report its location on submission failure.
+
+## 0.28.10
+
+- Keep accepting messages on the loaded context budget when the previous turn’s history is still being written. Apply pending budget changes after the history and preflight checks are ready.
+
+## 0.28.9
+
+- Reset the Token cost calendar dates when switching periods, limit custom dates to the selected period, and keep heatmap cells square on Windows and macOS.
+
 ## 0.28.8
 
 - Show the desktop window while the local service starts. Record first window visibility and first successful state load in the local UI diagnostics on Windows and macOS.

@@ -10,6 +10,7 @@ import {activationView} from './quota-activation.mjs';
 import {normalizeTaskSettings} from '../../src/core/task-settings.mjs';
 import {queueStrip,queueManager,queuePreferences,queueDetail,queueTaskEditor} from './task-queues.mjs';
 import {quotaAnalyticsView,bindQuotaAnalytics} from './quota-analytics.mjs';
+import {validCostRange} from '../../src/core/token-cost-calendar.mjs';
 import {observeCreditBalance} from '../../src/credit-baseline.mjs';
 import {draftLimits as legacyDraftLimits,resizeDraft as legacyResizeDraft,policyForDraft as legacyPolicyForDraft} from '../../src/core/default-budget-editor.mjs';
 import {threadDraft as appleThreadDraft,threadDraftLimits as appleDraftLimits,resizeThreadDraft as appleResizeDraft,policyForThreadDraft as applePolicyForDraft} from '../../src/core/budget-editor.mjs';
@@ -27,7 +28,7 @@ import {projectSidebar} from './project-sidebar.mjs';
 import {scrollActivity} from './scroll-activity.mjs';
 import {installScrollEdges} from './scroll-edges.mjs';
 import {timelineEvents} from './timeline-events.mjs';
-import {sidebarAccounts,sidebarCredits,sidebarQuota,quotaPeriod,quotaReset,quotaSyncLabel,resizeQuotaOutline} from './sidebar-quota.mjs';
+import {sidebarAccounts,sidebarCredits,sidebarQuota,quotaAccountIdentity,savedQuotaCard,quotaPeriod,quotaReset,quotaSyncLabel,resizeQuotaOutline} from './sidebar-quota.mjs';
 import {budgetView,chatView,detailsView,statisticsView,chartDetailView,chartTooltipView,rawRecordsView,trayChatView} from './apple-view.mjs';
 
 const api=window.contextManager,root=document.querySelector('#app'),mode=new URLSearchParams(location.search).get('mode')||'main';
@@ -66,7 +67,7 @@ const policyForDraft=(...args)=>(useLegacyBudget()?legacyPolicyForDraft:applePol
 const editorRoot=()=>settingsOpen?root.querySelector('.settings-body'):root.querySelector('.main');
 const chatName=chat=>chat?.name||chat?.title||chat?.cwd?.split(/[\\/]/).filter(Boolean).at(-1)||chat?.id?.slice(0,12)||t('未命名聊天','Untitled chat');
 let qaOutlookStart='',qaOutlookEnd='',qaOutlookRange=null;
-let qaReport=null,qaLoading=false,qaError='',qaSection='overview',qaPeriod='',qaOutlookMetric='cost',qaOutlookOverlay=true,qaOutlookOverlayCount=6,qaOutlookSmoothing=0,qaForecastOverlay=false,qaCostPeriod='year',qaCostMode='heatmap',qaAnalysisMode='simple',qaCostDate='',qaCostStart='',qaCostEnd='',qaCostRange=null,qaDays=28,qaScope='',qaPool='',qaModel='',qaEpoch=0,qaLastLoad=0;
+let qaReport=null,qaLoading=false,qaError='',qaSection='overview',qaPeriod='',qaOutlookMetric='cost',qaOutlookOverlay=true,qaOutlookOverlayCount=6,qaOutlookSmoothing=0,qaForecastOverlay=false,qaCostPeriod='year',qaCostMode='heatmap',qaAnalysisMode='simple',qaCostStart='',qaCostEnd='',qaCostRange=null,qaCostRangeError=false,qaDays=28,qaScope='',qaPool='',qaModel='',qaEpoch=0,qaLastLoad=0;
 let creditMigrationAttempted=false;
 let creditBaselines={};
 try{const saved=JSON.parse(localStorage.getItem('credit-baselines')||'{}');if(saved&&typeof saved==='object'&&!Array.isArray(saved))creditBaselines=saved;}catch{}
@@ -99,7 +100,7 @@ const k=value=>value==null?'—':value>=1000000?(value/1000000).toFixed(2).repla
 const money=value=>value==null?'—':'$'+Number(value).toFixed(2);
 const tokens=value=>value==null?t('待观测','Unobserved'):amount(value)+' tokens';
 const current=()=>state?.threads.find(t=>t.id===selected);
-const phaseNames={connection_conflict:['接入进程冲突','Connection conflict'],extension_pending:['等待重开 Codex','Restart Codex'],compacting:['正在保护性压缩','Compacting'],confirmed:['窗口已确认','Window confirmed'],awaiting_runtime_confirmation:['预算已加载 · 待确认','Budget loaded · awaiting confirmation'],reloading:['正在应用','Applying'],waiting_for_idle:['等待轮次结束','Waiting for turn end'],queued:['等待轮次结束','Queued'],needs_compaction:['需要先压缩','Compaction needed'],needs_observation:['等待用量记录','Waiting for usage'],error:['需要处理','Needs attention'],mismatch:['需要处理','Readback mismatch'],saved:['已保存','Saved']};
+const phaseNames={connection_conflict:['接入进程冲突','Connection conflict'],extension_pending:['等待重开 Codex','Restart Codex'],compacting:['正在保护性压缩','Compacting'],confirmed:['窗口已确认','Window confirmed'],awaiting_runtime_confirmation:['预算已加载 · 待确认','Budget loaded · awaiting confirmation'],reloading:['正在应用','Applying'],waiting_for_idle:['等待轮次结束','Waiting for turn end'],queued:['等待轮次结束','Queued'],needs_compaction:['需要先压缩','Compaction needed'],needs_observation:['等待用量记录','Waiting for usage'],metadata_missing:['等待模型目录','Waiting for model catalog'],error:['需要处理','Needs attention'],mismatch:['需要处理','Readback mismatch'],saved:['已保存','Saved']};
 const phase=thread=>{const names=phaseNames[thread?.phase];return names?t(...names):thread?.connected?t('已接入','Connected'):t('尚未接入','Not connected');};
 function notify(message){const node=document.querySelector('#toast');node.textContent=t(message);node.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>node.style.display='none',6500);}
 function openChatContextLog(chat){
@@ -109,15 +110,23 @@ function openChatContextLog(chat){
   const body=dialog.querySelector('[data-log-body]'),refresh=dialog.querySelector('[data-log-refresh]');
   const numbers=value=>Number.isSafeInteger(value)?value.toLocaleString():'—';
   const renderEvent=entry=>{
-    const title=entry.kind==='hook-error'?t('上下文提醒 Hook 执行失败'):entry.kind==='expand'?t('扩容请求'):entry.kind==='compact'?t('原生压缩请求'):t(entry.includePrompt?'完整 Context Planner + 状态':'上下文状态');
+    const title=entry.kind==='protection'?t('95% 上下文保护'):entry.kind==='native-compaction'?t('运行时已压缩'):entry.milestone?t('压缩阈值 {0}% 提醒',undefined,entry.milestone):entry.kind==='hook-error'?t('上下文提醒 Hook 执行失败'):entry.kind==='expand'?t('扩容请求'):entry.kind==='compact'?t('原生压缩请求'):t(entry.includePrompt?'完整 Context Planner + 状态':'上下文状态');
     const detail=entry.kind==='expand'?t('目标窗口 {0} · 压缩阈值 {1}',undefined,numbers(entry.window),numbers(entry.compact))
-      :entry.kind==='reminder'?t('估计 {0} tokens',undefined,numbers(entry.used)):'';
+      :['reminder','protection','native-compaction'].includes(entry.kind)?t('估计 {0} tokens',undefined,numbers(entry.used)):'';
     const triggers={UserPromptSubmit:'提交消息',PostCompact:'压缩后',first:'首次工具回调',settings:'设置已更新',state:'状态变化',growth:'上下文增量',calls:'工具调用次数',interval:'达到最长间隔'};
-    const states={accepted:'已接受',waiting_for_idle:'等待空闲',executing:'执行中',awaiting_readback:'等待读回',confirmed:'已确认',completed:'已完成',failed:'失败',blocked:'暂缓',cancelled:'已取消',superseded:'已被替代',expired:'已过期',outcome_unknown:'结果未知'};
-    const meta=entry.trigger==='growth'?t('上下文增量 +{0} tokens',undefined,numbers(entry.growth)):t(triggers[entry.trigger]||states[entry.state]||'');
+    const states={accepted:'已接受',waiting_for_idle:'等待空闲',executing:'执行中',awaiting_readback:'等待读回',confirmed:'已确认',completed:'已完成',failed:'失败',blocked:'暂缓',cancelled:'已取消',superseded:'已被替代',expired:'已过期',outcome_unknown:'结果未知',protection_deferred:'续接条件不足，未停止',interrupting:'正在停止当前轮次',interrupted:'已停止当前轮次',interrupt_rejected:'停止请求被拒绝',interrupt_unconfirmed:'停止结果未知',resumed:'已在原聊天续接',continuation_cancelled:'已取消续接',continuation_rejected:'续接请求被拒绝',continuation_unconfirmed:'续接结果未知'};
+    const sources={manager:'由 Context Manager 请求',manager_button:'App 手动压缩按钮',manager_cli:'Context Manager CLI',manager_queue_command:'队列压缩指令',manager_queue_guard:'队列提交前保护',manager_input_guard:'发送前容量保护',manager_accounting:'轮次结束用量保护'};
+    const source=entry.nativeTrigger==='auto'?'Codex 自动压缩':sources[entry.source]??(entry.nativeTrigger==='manual'?'Codex 手动压缩':'来源未标明');
+    const meta=entry.kind==='native-compaction'?t(source):entry.trigger==='growth'?t('上下文增量 +{0} tokens',undefined,numbers(entry.growth)):t(triggers[entry.trigger]||states[entry.state]||'');
+    const evidence=entry.kind==='native-compaction'?[entry.nativeTrigger?t('来源由 PostCompact 确认'):'',
+      entry.model,entry.compact!=null?t('管理阈值 {0}',undefined,numbers(entry.compact)):'',
+      entry.runtimeCompact!=null?t('原生阈值 {0}',undefined,numbers(entry.runtimeCompact)):'',
+      entry.window!=null?t('读回窗口 {0}',undefined,numbers(entry.window)):'',
+      entry.usageAgeMs!=null?t(entry.sameTurn?'本轮采样，距压缩记录约 {0} 秒':'其他轮次采样，距压缩记录约 {0} 秒',undefined,Math.floor(entry.usageAgeMs/1000)):'',
+      entry.turnId?t('轮次 {0}',undefined,entry.turnId):'',entry.operationId?t('操作 {0}',undefined,entry.operationId):''].filter(Boolean):[];
     const delivery=entry.delivery==='accepted'?t('Codex 已接收'):entry.delivery==='returned'?t('已返回给 Codex，未收到确认'):'';
     const planner=entry.planner?`<details><summary>${e(t('查看发送的提示词'))}</summary><pre class="context-log-planner">${e(entry.planner)}${entry.plannerTruncated?'…':''}</pre></details>`:'';
-    return `<li><div class="row between"><strong>${e(title)}</strong><time class="tiny muted">${e(new Date(entry.at).toLocaleString())}</time></div><p class="tiny muted">${e([detail,meta,delivery].filter(Boolean).join(' · '))}</p>${planner}</li>`;
+    return `<li><div class="row between"><strong>${e(title)}</strong><time class="tiny muted">${e(new Date(entry.at).toLocaleString())}</time></div><p class="tiny muted">${e([meta,detail,delivery].filter(Boolean).join(' · '))}</p>${evidence.length?`<p class="tiny muted">${e(evidence.join(' · '))}</p>`:''}${planner}</li>`;
   };
   const load=async()=>{
     refresh.disabled=true;body.textContent=t('正在读取…');
@@ -244,8 +253,8 @@ function render(force=false){
   if(!settingsOpen&&shortcutRecording)finishShortcutRecording();
   const oldMain=root.querySelector('.main'),same=oldMain?.dataset.view===view&&oldMain?.dataset.chatId===selected,open=same?[...oldMain.querySelectorAll('details')].map((d,i)=>d.open?i:-1).filter(i=>i>=0):[],scroll=same?oldMain.scrollTop:0;
   const settingsScroll=root.querySelector('.settings-body')?.scrollTop||0;
-  const focusID=document.activeElement?.closest('.details-page')?document.activeElement.id:null;
-  const body=settingsOpen?settingsUnderlay:view==='queue-task'?queueTaskEditor({draft:queueTaskDraft,tab:queueTaskTab,expanded:queueExpanded,modelOpen:queueModelOpen,previews:queuePreviews,quota:state?.quota,models:state?.queueModels??[],chats:state?.threads??[],id:queueID,e,t}):view==='queue'?queueDetail({quota:state?.quota,id:queueID,queues:state?.taskQueues,chats:state?.threads??[],e,t}):view==='quota'?quotaAnalyticsView({forecastOverlay:qaForecastOverlay,outlookMetric:qaOutlookMetric,outlookOverlay:qaOutlookOverlay,outlookOverlayCount:qaOutlookOverlayCount,outlookSmoothing:qaOutlookSmoothing,outlookStartText:qaOutlookStart,outlookEndText:qaOutlookEnd,report:qaReport,section:qaSection,period:qaPeriod,costPeriod:qaCostPeriod,costMode:qaCostMode,analysisMode:qaAnalysisMode,costDate:qaCostDate,costStartText:qaCostStart,costEndText:qaCostEnd,loading:qaLoading,error:qaError,days:qaDays,selectedScope:qaScope,selectedModel:qaModel,e,t}):`${preferences.demo?demoBanner():''}${editingDefaults()?defaultsPage():chatPage()}`;
+  const focusID=document.activeElement?.closest('.details-page,.sidebar-account-list')?document.activeElement.id:null;
+  const body=settingsOpen?settingsUnderlay:view==='queue-task'?queueTaskEditor({draft:queueTaskDraft,tab:queueTaskTab,expanded:queueExpanded,modelOpen:queueModelOpen,previews:queuePreviews,quota:state?.quota,models:state?.queueModels??[],chats:state?.threads??[],id:queueID,e,t}):view==='queue'?queueDetail({quota:state?.quota,id:queueID,queues:state?.taskQueues,chats:state?.threads??[],e,t}):view==='quota'?quotaAnalyticsView({forecastOverlay:qaForecastOverlay,outlookMetric:qaOutlookMetric,outlookOverlay:qaOutlookOverlay,outlookOverlayCount:qaOutlookOverlayCount,outlookSmoothing:qaOutlookSmoothing,outlookStartText:qaOutlookStart,outlookEndText:qaOutlookEnd,report:qaReport,section:qaSection,period:qaPeriod,costPeriod:qaCostPeriod,costMode:qaCostMode,analysisMode:qaAnalysisMode,costStartText:qaCostStart,costEndText:qaCostEnd,costRangeError:qaCostRangeError,loading:qaLoading,error:qaError,days:qaDays,selectedScope:qaScope,selectedModel:qaModel,e,t}):`${preferences.demo?demoBanner():''}${editingDefaults()?defaultsPage():chatPage()}`;
   root.innerHTML=`<div class="shell ${view==='quota'?'analytics-shell':''}" style="--sidebar-width:${visibleSidebarWidth()}px" ${settingsOpen?'inert':''}>${view==='quota'?'':sidebar()}<main class="main" id="main-content" data-view="${view}" data-chat-id="${e(selected)}">${body}</main></div>${settingsOpen?settingsDialog():''}`;
   const newMain=root.querySelector('.main');for(const [i,d]of [...newMain.querySelectorAll('details')].entries())if(open.includes(i))d.open=true;const targetScroll=['queue','queue-task'].includes(view)?(same?scroll:0):detailsOpen?(detailsRestoreScroll??(same?scroll:detailsScrollByChat.get(selected)||0)):scroll;
   if(newMain.querySelector('#phase')){newMain.querySelector('#phase').textContent=phase(current());newMain.querySelector('#phase').title=t(current()?.message||'');}
@@ -257,7 +266,7 @@ function render(force=false){
 }
 async function loadQuotaAnalytics(force=false){
   const epoch=++qaEpoch;qaLoading=true;qaError='';render();
-  try{const report=await api.invoke('quota-analytics',{days:qaDays,outlookOverlayCount:qaOutlookOverlayCount,outlookSmoothing:qaOutlookSmoothing,...(qaOutlookRange||{}),costDate:qaCostDate||undefined,...(qaCostRange||{}),scope:qaScope||undefined,model:qaModel||undefined,pool:qaPool||preferences.quotaPool||undefined,refresh:force});if(epoch!==qaEpoch)return;qaReport=report;qaLastLoad=Date.now();}
+  try{const report=await api.invoke('quota-analytics',{days:qaDays,outlookOverlayCount:qaOutlookOverlayCount,outlookSmoothing:qaOutlookSmoothing,...(qaOutlookRange||{}),costPeriod:qaCostPeriod,...(qaCostRange||{}),scope:qaScope||undefined,model:qaModel||undefined,pool:qaPool||preferences.quotaPool||undefined,refresh:force});if(epoch!==qaEpoch)return;qaReport=report;qaLastLoad=Date.now();}
   catch(error){if(epoch===qaEpoch)qaError=error.message;}
   finally{if(epoch===qaEpoch){qaLoading=false;if(view==='quota')render();}}
 }
@@ -276,14 +285,18 @@ function shortcutSettings(){
   return `<div class="content"><section class="card stack"><div class="row between"><h2>${e(t('显示 / 隐藏主窗口','Show / hide main window'))}</h2><label class="row tiny"><span>${e(t('启用全局快捷键','Enable global shortcut'))}</span><input id="shortcut-enabled" class="switch" type="checkbox" ${shortcutEnabled?'checked':''}></label></div><p class="muted">${e(t('默认 Ctrl + Shift + M：按一次显示，再按一次隐藏，可自定义。','Default: Ctrl + Shift + M. Press to show or hide; the shortcut is customizable.'))}</p><label class="stack tiny" for="shortcut-input">${e(t('快捷键','Shortcut'))}<input id="shortcut-input" type="text" class="shortcut-input ${shortcutRecording?'recording':''}" value="${e(shortcutRecording?t('按下组合键…','Press a key combination…'):shortcutDraft?shortcutLabel(shortcutDraft):'')}" ${shortcutRecording?'readonly':''} spellcheck="false" autocomplete="off"></label><div class="row wrap"><button data-action="shortcut-record">${e(shortcutRecording?t('取消录制','Cancel recording'):t('录制快捷键','Record shortcut'))}</button><button data-action="shortcut-reset">${e(t('恢复默认','Restore default'))}</button><button data-action="shortcut-clear">${e(t('清空快捷键','Clear shortcut'))}</button><span class="grow"></span><button class="primary" data-action="shortcut-save">${e(t('保存设置','Save settings'))}</button></div><div class="state-card ${shortcut.error?'error':''}" role="status">${e(status)}</div><p class="tiny muted">${e(t('可直接输入 Ctrl+Alt+K 等组合，或录制按键。按 Esc 取消录制。','Type a combination such as Ctrl+Alt+K, or record it. Press Esc to cancel recording.'))}</p><p class="tiny muted">${e(t('管理器驻留系统托盘时生效；完全退出后不再响应。','Works while the manager is running in the system tray. It stops when the manager exits.'))}</p>${preferences.demo?`<p class="tiny demo-notice">${e(t('预览设置与真实模式分开；请在真实模式中保存常用快捷键。','Preview preferences are separate. Save your shortcut in local mode for regular use.'))}</p>`:''}</section></div>`;
 }
 function quotaPanel(compact=false){
-  const quota=state?.quota,buckets=quotaDisplayBuckets(quota),bucket=selectedQuota(quota,preferences.quotaPool),windows=quotaWindows(bucket);
+  const accountState=state?.quota,accounts=accountState?.localAccounts??[],active=accounts.find(account=>account.current);
+  const quota=!compact&&accountState?.localQuotaMatchesCurrent===false?{...accountState,buckets:[],displayFallback:null,updatedAt:null,stale:true,error:null}:accountState;
+  const cardOptions={pool:preferences.quotaPool,t,escape:e,language:preferences.language};
+  const buckets=quotaDisplayBuckets(quota),bucket=selectedQuota(quota,preferences.quotaPool),windows=quotaWindows(bucket);
+  const inactive=compact?[]:accounts.filter(account=>!account.current);
   const period=window=>quotaPeriod(window,t);
   const syncLabel=quotaSyncLabel(quota,{available:serviceAvailable,t,language:preferences.language});
-  const credit=observeCreditBalance(null,bucket?.creditBalance),baseline=(quota?.displayFallback?.creditBaselines??creditBaselines)[bucket?.id]?.baseline;
+  const credit=observeCreditBalance(null,bucket?.creditBalance),baseline=bucket?(quota?.displayFallback?.creditBaselines??creditBaselines)[bucket.id]?.baseline:null;
   const pricing=state?.costPricingMode??'api';
-  const pricingControl=compact?'':`<label class="row between" for="cost-pricing"><span>${e(t('费用估算','Cost estimate'))}</span><select id="cost-pricing" ${busy||!serviceAvailable||preferences.demo?'disabled':''}><option value="api" ${pricing==='api'?'selected':''}>${e(t('API 分档','API pricing bands'))}</option><option value="flat" ${pricing==='flat'?'selected':''}>${e(t('无梯度','Flat pricing'))}</option></select></label><p class="tiny muted">${e(t('无梯度统一使用 Standard 基础单价。此设置只影响费用估算。','Flat pricing uses the base Standard rates. This setting only affects cost estimates.'))}</p>`;
-  const creditControls=compact?'':`<div class="stack"><button data-action="quota-analytics">▥ ${e(t('额度分析','Quota analytics'))}</button><div class="row wrap"><button data-action="credit-baseline-reset" ${!credit||bucket?.unlimitedCredits||quota?.stale!==false||quota?.loading||!serviceAvailable?'disabled':''}>${e(t('重置 Credits 基准','Reset Credits baseline'))}</button>${Number.isFinite(baseline)?`<span class="tiny muted">${e(t('当前基准：{0}','Current baseline: {0}',baseline.toLocaleString(preferences.language==='zh'?'zh-CN':'en-US',{maximumFractionDigits:20})))}</span>`:''}</div><p class="tiny muted">${e(t('将当前余额设为新的 100%；余额增加时也会自动更新基准。','Use the current balance as the new 100%. Balance increases also reset the baseline automatically.'))}</p></div>`;
-  return `<section class="quota-panel ${compact?'compact':'card stack'}"><div class="row between"><h2>${e(t('账户额度','Account quota'))}</h2><button class="small" data-action="quota-refresh" ${busy||quota?.loading?'disabled':''} aria-label="${e(t('刷新额度','Refresh quota'))}">↻ ${e(t('刷新','Refresh'))}</button></div><p class="tiny muted" data-quota-sync-status>${e(syncLabel)}</p>${buckets.length>1?`<label class="stack tiny" for="quota-pool">${e(t('额度类型','Quota pool'))}<select id="quota-pool">${buckets.map(item=>`<option value="${e(item.id)}" ${item.id===bucket?.id?'selected':''}>${e(item.name)}</option>`).join('')}</select></label>`:''}${windows.map(window=>`<div class="quota-window ${quotaLevel(window.remainingPercent)}"><div class="row between"><span class="muted">${e(period(window))}</span><strong class="num">${e(t('剩余 {0}%','{0}% remaining',Math.round(window.remainingPercent)))}</strong></div><div class="quota-meter"><i style="width:${Math.max(0,Math.min(100,window.remainingPercent))}%"></i></div><div class="tiny muted quota-reset">${quotaReset(window,{t,escape:e,language:preferences.language})}</div></div>`).join('')||`<p class="tiny muted">${e(quota?.loading?t('正在读取额度…','Reading quota…'):t(quota?.error||'额度暂不可用','Quota unavailable'))}</p>`}${bucket?.creditBalance!=null||bucket?.hasCredits||bucket?.unlimitedCredits?`<p class="tiny muted">${e(bucket?.unlimitedCredits?t('额外额度不限量','Unlimited extra credits'):bucket?.creditBalance!=null?t('额外额度：{0}','Extra credits: {0}',bucket.creditBalance):t('额外额度可用','Extra credits available'))}</p>`:''}${creditControls}${pricingControl}${compact?'':`<p class="tiny muted">${e(t('同步 Codex 客户端已有额度数据；刷新只读取本地记录。','Sync existing Codex client quota data; refresh only reads local observations.'))}</p>`}</section>`;
+  const pricingControl=compact?'':`<label class="row between" for="cost-pricing"><span>${e(t('费用估算','Cost estimate'))}</span><select id="cost-pricing" ${busy||!serviceAvailable||preferences.demo?'disabled':''}><option value="api" ${pricing==='api'?'selected':''}>${e(t('API 分档','API pricing bands'))}</option><option value="flat" ${pricing==='flat'?'selected':''}>${e(t('无梯度','Flat pricing'))}</option></select></label>`;
+  const creditControls=compact?'':`<div class="row wrap quota-panel-actions"><button data-action="quota-analytics">▥ ${e(t('额度分析','Quota analytics'))}</button><button data-action="credit-baseline-reset" ${!credit||bucket?.unlimitedCredits||quota?.stale!==false||quota?.loading||!serviceAvailable?'disabled':''}>${e(t('重置 Credits 基准','Reset Credits baseline'))}</button>${Number.isFinite(baseline)?`<span class="tiny muted">${e(t('当前基准：{0}','Current baseline: {0}',baseline.toLocaleString(preferences.language==='zh'?'zh-CN':'en-US',{maximumFractionDigits:20})))}</span>`:''}</div>`;
+  return `<section class="quota-panel ${compact?'compact':'card stack'}"><div class="row between"><h2>${e(t('账户额度','Account quota'))}</h2><button class="small" data-action="quota-refresh" ${busy||quota?.loading?'disabled':''} aria-label="${e(t('刷新额度','Refresh quota'))}">↻ ${e(t('刷新','Refresh'))}</button></div>${!compact&&active?quotaAccountIdentity(active,cardOptions):''}<p class="tiny muted" data-quota-sync-status>${e(syncLabel)}</p>${buckets.length>1?`<label class="stack tiny" for="quota-pool">${e(t('额度类型','Quota pool'))}<select id="quota-pool">${buckets.map(item=>`<option value="${e(item.id)}" ${item.id===bucket?.id?'selected':''}>${e(item.name)}</option>`).join('')}</select></label>`:''}${windows.map(window=>`<div class="quota-window ${quotaLevel(window.remainingPercent)}"><div class="row between"><span class="muted">${e(period(window))}</span><strong class="num">${e(t('剩余 {0}%','{0}% remaining',Math.round(window.remainingPercent)))}</strong></div><div class="quota-meter"><i style="width:${Math.max(0,Math.min(100,window.remainingPercent))}%"></i></div><div class="tiny muted quota-reset">${quotaReset(window,{t,escape:e,language:preferences.language})}</div></div>`).join('')||`<p class="tiny muted">${e(quota?.loading?t('正在读取额度…','Reading quota…'):t(quota?.error||'额度暂不可用','Quota unavailable'))}</p>`}${bucket?.creditBalance!=null||bucket?.hasCredits||bucket?.unlimitedCredits?`<p class="tiny muted">${e(bucket?.unlimitedCredits?t('额外额度不限量','Unlimited extra credits'):bucket?.creditBalance!=null?t('额外额度：{0}','Extra credits: {0}',bucket.creditBalance):t('额外额度可用','Extra credits available'))}</p>`:''}${creditControls}${pricingControl}</section>${inactive.length?`<section class="stack quota-saved-list"><h2>${e(t('其他本机账号','Other accounts on this device'))}</h2>${inactive.map(account=>savedQuotaCard(account,cardOptions)).join('')}</section>`:''}`;
 }
 function experimentalSettings(){
   const reminders=state?.contextReminders;
@@ -345,11 +358,12 @@ window.__contextSettingsSmoke=async()=>{
   if(!preferences.demo)return {ok:false};
   if(settingsOpen)closeSettings();
   const previousDraft=draft?{...draft}:null,previousDirty=dirty;
-  let groups=true,overflow=false;
+  let groups=true,overflow=false,localAccounts=false;
   for(const tab of ['general','defaults','accounts','queues','quota','automation','activation','cloud','backups','experimental','about','shortcut']){
     await window.__contextSettingsPreview(tab);
     groups=groups&&root.querySelectorAll('.settings-tabs [role="tab"]').length===9&&root.querySelectorAll('.settings-tabs [aria-selected="true"]').length===1&&root.querySelector('#settings-title').textContent===t('设置','Settings');
     const body=root.querySelector('.settings-body');overflow=overflow||body.scrollWidth>body.clientWidth+1;
+    if(tab==='quota')localAccounts=body.querySelectorAll('.quota-account-identity').length===2&&body.querySelectorAll('[data-local-quota-account]').length===1&&body.textContent.includes(t('其他本机账号','Other accounts on this device'))&&!body.textContent.includes(t('会员到期日暂不可用','Membership expiry unavailable'));
     if(tab==='defaults')groups=groups&&!!root.querySelector('#extension')&&!!root.querySelector('[data-action="save-defaults"]');
     if(tab==='experimental')groups=groups&&!!root.querySelector('#context-reminders')&&!root.querySelector('#context-reminders').checked;
     if(tab==='automation')groups=groups&&root.querySelectorAll('[data-queue-account-switch-toggle]').length===1;
@@ -416,7 +430,7 @@ window.__contextSettingsSmoke=async()=>{
   const unifiedNavigation=settingsTab==='queues'&&root.querySelectorAll('.settings-tabs [role="tab"]').length===9&&!root.querySelector('[data-queue-account-switch-toggle]');
   root.querySelector('[data-action="automation-settings"]').click();
   const routed=settingsTab==='automation'&&!!root.querySelector('[data-queue-account-switch-toggle]');closeSettings();
-  return {ok:groups&&!overflow&&preserved&&unifiedNavigation&&routed&&reminderToggle&&reminderEditing&&scopedReminders&&allReminders&&developmentNotifications&&contextLog,groups,overflow,preserved,unifiedNavigation,routed,reminderToggle,reminderEditing,scopedReminders,allReminders,developmentNotifications,contextLog};
+  return {ok:groups&&!overflow&&localAccounts&&preserved&&unifiedNavigation&&routed&&reminderToggle&&reminderEditing&&scopedReminders&&allReminders&&developmentNotifications&&contextLog,groups,overflow,localAccounts,preserved,unifiedNavigation,routed,reminderToggle,reminderEditing,scopedReminders,allReminders,developmentNotifications,contextLog};
 };
 function finishShortcutRecording(){shortcutRecording=false;api.invoke('shortcut-recording',{active:false}).catch(()=>{});const field=document.getElementById('shortcut-input');if(field){field.readOnly=false;field.value=shortcutLabel(shortcutDraft);field.classList.remove('recording');}const button=root.querySelector('[data-action="shortcut-record"]');if(button)button.textContent=t('录制快捷键','Record shortcut');}
 let quotaOutlineObserver;
@@ -601,7 +615,7 @@ function selectChat(id){
   if(current()&&mode==='main')openDetails();else render();void refresh();
 }
 function loadDraft(){if(editingDefaults()){const d=state?.newChatDefaults;draft=d?{window:d.usableWindow,compact:d.compact,reserve:16000,retainedFloor:0,expectedRevision:d.revision}:null;}else{const next=threadDraft(current());if(draft?.expectedRevision!==next?.expectedRevision){budgetText={};budgetInputError='';}draft=next;}dirty=false;}
-async function refresh(){if(refreshing||dragging||queueDrag)return;refreshing=true;try{preferences=await api.invoke('preferences');if(settingsOpen&&!shortcutDirty&&!shortcutRecording){shortcutDraft=preferences.shortcut?.accelerator??DEFAULT_SHORTCUT;shortcutEnabled=shortcutDraft!==''&&preferences.shortcut?.enabled!==false;}document.documentElement.lang=preferences.language==='zh'?'zh-CN':'en';const next=await api.invoke('state',{selectedIds:[selected,queueID].filter(Boolean),includeCatalog:true,catalogRevision:cachedChatCatalog?.revision??null});if(next.chatCatalog)cachedChatCatalog=next.chatCatalog;if(cachedChatCatalog){const old=new Map((state?.threads??[]).map(t=>[t.id,t]));const merged=new Map(cachedChatCatalog.threads.map(t=>[t.id,{...t,lastUsage:old.get(t.id)?.lastUsage??t.lastUsage}]));for(const t of next.threads)merged.set(t.id,t);next.threads=[...merged.values()];next.sidebar=cachedChatCatalog.sidebar;}observeCredits(next.quota);state=next;serviceAvailable=true;if(hover!=null||pinned!=null){const previous=root.querySelector('.sidebar .sidebar-account-list, .sidebar > .sidebar-footer-row');if(previous){const holder=document.createElement('div');holder.innerHTML=sidebar();const latest=holder.querySelector('.sidebar-account-list, .sidebar > .sidebar-footer-row');if(latest)previous.replaceWith(latest);}}if(view==='quota'&&!settingsOpen){if(!document.activeElement?.closest('.compact-date-range')&&!qaLoading&&Date.now()-qaLastLoad>(qaReport?.quality?.progress?.pending?1500:5000))await loadQuotaAnalytics();else{const side=root.querySelector('.sidebar');if(side){side.outerHTML=sidebar();bindSidebar();}}return;}if(!selected||!current()){const id=state.threads[0]?.id??null;if(detailsOpen&&id!==selected)selectChat(id);else selected=id;}if(!dirty)loadDraft();updateTrayAvailability();if(mode==='main'&&!settingsOpen){if(!detailsOpen&&view==='chat'&&current()){openDetails();}refreshBudgetValidity();}if(settingsOpen&&settingsTab==='activation'){
+async function refresh(){if(refreshing||dragging||queueDrag)return;refreshing=true;try{preferences=await api.invoke('preferences');if(settingsOpen&&!shortcutDirty&&!shortcutRecording){shortcutDraft=preferences.shortcut?.accelerator??DEFAULT_SHORTCUT;shortcutEnabled=shortcutDraft!==''&&preferences.shortcut?.enabled!==false;}document.documentElement.lang=preferences.language==='zh'?'zh-CN':'en';const next=await api.invoke('state',{selectedIds:[selected,queueID].filter(Boolean),includeCatalog:true,catalogRevision:cachedChatCatalog?.revision??null});if(next.chatCatalog)cachedChatCatalog=next.chatCatalog;if(cachedChatCatalog){const old=new Map((state?.threads??[]).map(t=>[t.id,t]));const merged=new Map(cachedChatCatalog.threads.map(t=>[t.id,{...t,lastUsage:old.get(t.id)?.lastUsage??t.lastUsage}]));for(const t of next.threads)merged.set(t.id,t);next.threads=[...merged.values()];next.sidebar=cachedChatCatalog.sidebar;}observeCredits(next.quota);state=next;serviceAvailable=true;if(hover!=null||pinned!=null){const previous=root.querySelector('.sidebar .sidebar-account-list, .sidebar > .sidebar-footer-row');if(previous){const holder=document.createElement('div');holder.innerHTML=sidebar();const latest=holder.querySelector('.sidebar-account-list, .sidebar > .sidebar-footer-row');if(latest){const scroll=previous.scrollTop,focus=previous.contains(document.activeElement)?document.activeElement.id:null;previous.replaceWith(latest);latest.scrollTop=scroll;if(focus)document.getElementById(focus)?.focus({preventScroll:true});bindSidebar();}}}if(view==='quota'&&!settingsOpen){if(!document.activeElement?.closest('.compact-date-range')&&!qaLoading&&Date.now()-qaLastLoad>(qaReport?.quality?.progress?.pending?1500:5000))await loadQuotaAnalytics();else{const side=root.querySelector('.sidebar');if(side){side.outerHTML=sidebar();bindSidebar();}}return;}if(!selected||!current()){const id=state.threads[0]?.id??null;if(detailsOpen&&id!==selected)selectChat(id);else selected=id;}if(!dirty)loadDraft();updateTrayAvailability();if(mode==='main'&&!settingsOpen){if(!detailsOpen&&view==='chat'&&current()){openDetails();}refreshBudgetValidity();}if(settingsOpen&&settingsTab==='activation'){
 const holder=document.createElement('div');holder.innerHTML=activationView(state?.quotaActivation,activationDraft,{e,t});
 for(const selector of ['[data-activation-status]','[data-activation-recommendation]','[data-activation-schedule]','[data-activation-credits-status]']){const a=root.querySelector(selector),b=holder.querySelector(selector);if(a&&b)a.replaceWith(b);}
 const run=root.querySelector('[data-action="activation-run"]');if(run)run.disabled=!!state?.quotaActivation?.busy||['waiting','running','verifying'].includes(state?.quotaActivation?.job?.status);return;
@@ -690,9 +704,13 @@ root.addEventListener('click',async event=>{const button=event.target.closest('[
     if(action==='quota-analytics'){openQuotaAnalytics();return;}
     if(action==='qa-close'){++qaEpoch;qaLoading=false;view='chat';openDetails();return;}
     if(action==='qa-mode'){qaAnalysisMode=button.dataset.mode;render();return;}
-  if(action==='cost-reset'){qaCostRange=null;qaCostStart='';qaCostEnd='';await loadQuotaAnalytics(true);return;}
   if(action==='cost-mode'){qaCostMode=button.dataset.mode;render();return;}
-  if(action==='cost-period'){qaCostPeriod=button.dataset.period;render();return;}
+  if(action==='cost-reset'||action==='cost-period'){
+    if(action==='cost-period'&&qaCostPeriod===button.dataset.period)return;
+    if(action==='cost-period')qaCostPeriod=button.dataset.period;
+    qaCostRange=null;qaCostStart='';qaCostEnd='';qaCostRangeError=false;
+    await loadQuotaAnalytics();return;
+  }
   if(action==='qa-section'){qaSection=button.dataset.section;render();return;}
     if(action==='qa-period'){qaPeriod=button.dataset.period;if(!qaOutlookRange){qaOutlookStart='';qaOutlookEnd='';}render();return;}
     if(action==='outlook-cycle'){qaOutlookRange=null;qaOutlookStart=qaOutlookEnd='';await loadQuotaAnalytics();return;}
@@ -814,11 +832,17 @@ root.addEventListener('change',async event=>{
   if(['outlook-overlay-count','forecast-overlay-count'].includes(event.target.id)){qaOutlookOverlayCount=Number(event.target.value);if(!qaOutlookRange){qaOutlookStart='';qaOutlookEnd='';}await loadQuotaAnalytics();return;}
   if(event.target.id==='outlook-smoothing'){qaOutlookSmoothing=Number(event.target.value);await loadQuotaAnalytics();return;}
   if(event.target.id==='outlook-metric'){qaOutlookMetric=event.target.value;render();return;}
-  if(event.target.id==='cost-date'){qaCostDate=event.target.value;await loadQuotaAnalytics(true);return;}
   if(['cost-start','cost-end','outlook-start','outlook-end'].includes(event.target.id)){
     const cost=event.target.id.startsWith('cost-'),prefix=cost?'cost':'outlook',startText=root.querySelector('#'+prefix+'-start').value,endText=root.querySelector('#'+prefix+'-end').value,start=Date.parse(startText),end=Date.parse(endText);
-    if(cost){qaCostStart=startText;qaCostEnd=endText;}else{qaOutlookStart=startText;qaOutlookEnd=endText;}
-    if(Number.isFinite(start)&&Number.isFinite(end)&&end>start&&end-start<=366*86400000&&(!cost||start<=Date.now())){if(cost){qaCostRange={costStart:start,costEnd:end};qaCostDate=startText.slice(0,10);}else qaOutlookRange={outlookStart:start,outlookEnd:end};await loadQuotaAnalytics(true);}
+    if(cost){
+      qaCostStart=startText;qaCostEnd=endText;
+      qaCostRangeError=!validCostRange(qaCostPeriod,start,end,qaReport?.timeZone);
+      if(qaCostRangeError){render();return;}
+      qaCostRange={costStart:start,costEnd:end};
+      await loadQuotaAnalytics();return;
+    }
+    qaOutlookStart=startText;qaOutlookEnd=endText;
+    if(Number.isFinite(start)&&Number.isFinite(end)&&end>start&&end-start<=366*86400000){qaOutlookRange={outlookStart:start,outlookEnd:end};await loadQuotaAnalytics(true);}
     return;
   }
   if(['qa-days','qa-scope','qa-pool','qa-outlook-pool','qa-model'].includes(event.target.id)){if(event.target.id==='qa-model')qaModel=event.target.value;else if(event.target.id==='qa-days')qaDays=Number(event.target.value);else if(event.target.id==='qa-scope'){qaScope=event.target.value;qaPool='';}else qaPool=event.target.value;await loadQuotaAnalytics(true);return;}const target=event.target;try{
@@ -933,7 +957,7 @@ window.__contextSmoke=async({preview=false}={})=>{
     projects=selected==='demo-b'&&!root.querySelector('.project-chats')&&Math.abs(beforeSelection.top-afterSelection.top)<1&&Math.abs(beforeSelection.left-afterSelection.left)<1&&root.querySelector('.project-navigation').scrollTop===beforeScroll;
     root.querySelector('[data-action="project-toggle"]').click();
     const groups=root.querySelector('.projects-section'),single=root.querySelector('.recent-section');
-    projects=projects&&!!groups.querySelector('[data-id="demo-a"]')&&!!single.querySelector('[data-id="demo-c"]')&&!!single.querySelector('[data-id="demo-a"]')&&root.querySelectorAll('[data-sidebar-scroll]').length===1&&getComputedStyle(root.querySelector('.project-navigation')).overflowY==='scroll';
+    projects=projects&&!!groups.querySelector('[data-id="demo-a"]')&&!!single.querySelector('[data-id="demo-c"]')&&!!single.querySelector('[data-id="demo-a"]')&&root.querySelectorAll('[data-sidebar-scroll="navigation"]').length===1&&getComputedStyle(root.querySelector('.project-navigation')).overflowY==='scroll';
     groups.querySelector('[data-action="project-toggle"]').click();
     projects=projects&&!root.querySelector('.projects-section [data-id="demo-a"]')&&JSON.parse(localStorage.getItem('project-expansion')).some(([id,open])=>id==='demo-project'&&!open);
     render();projects=projects&&!root.querySelector('.projects-section [data-id="demo-a"]');
@@ -1046,7 +1070,7 @@ setInterval(()=>{if(!document.hidden&&!dragging)refresh();},1000);
 setInterval(()=>{if(!document.hidden)for(const node of root.querySelectorAll("[data-quota-reset]"))node.textContent=quotaCountdown(Number(node.dataset.quotaReset),t,Date.now(),node.dataset.quotaCompact==='true');},1000);
 
 window.__contextQuotaSmoke=async function({preview=false}={}){
-  qaOutlookMetric='remaining';qaOutlookOverlay=false;qaOutlookOverlayCount=6;qaOutlookStart='';qaOutlookEnd='';qaOutlookRange=null;qaSection='overview';qaAnalysisMode='simple';qaCostDate='';qaCostRange=null;qaCostStart='';qaCostEnd='';openQuotaAnalytics();while(qaLoading)await new Promise(r=>setTimeout(r,20));
+  qaOutlookMetric='remaining';qaOutlookOverlay=false;qaOutlookOverlayCount=6;qaOutlookStart='';qaOutlookEnd='';qaOutlookRange=null;qaSection='overview';qaAnalysisMode='simple';qaCostPeriod='year';qaCostMode='heatmap';qaCostRange=null;qaCostStart='';qaCostEnd='';qaCostRangeError=false;openQuotaAnalytics();while(qaLoading)await new Promise(r=>setTimeout(r,20));
   const back=root.querySelector('[data-action="qa-close"]'),main=root.querySelector('.main'),backStyle=getComputedStyle(back);
   const fullWidth=!root.querySelector('.sidebar')&&main.getBoundingClientRect().width===root.querySelector('.shell').getBoundingClientRect().width;
   const borderedBack=backStyle.borderTopStyle==='solid'&&parseFloat(backStyle.borderTopWidth)>0;
@@ -1092,15 +1116,27 @@ window.__contextQuotaSmoke=async function({preview=false}={}){
   result.dates=qaReport.costCalendar.selectedDate==='2026-10-16'&&qaReport.costCalendar.customRange&&qaReport.costCalendar.daily.length<=2;
   const rangeBox=root.querySelector('.cost-date-controls').getBoundingClientRect(),cardBox=root.querySelector('.cost-calendar').getBoundingClientRect();
   result.dates=result.dates&&rangeBox.bottom<=cardBox.bottom&&root.querySelectorAll('.cost-date-controls input').length===2&&!root.querySelector('.cost-custom');
-  root.querySelector('[data-action="cost-reset"]').click();while(qaLoading)await new Promise(r=>setTimeout(r,20));
-  qaCostDate=qaReport.costCalendar.today;await loadQuotaAnalytics(true);
-  result.costs=root.querySelectorAll('.cost-cells.year .cost-cell').length===365;
+  const shortYearCell=root.querySelector('.cost-cells.year .cost-cell').getBoundingClientRect();
+  result.dates=result.dates&&shortYearCell.width===shortYearCell.height;
+  root.querySelector('[data-action="cost-period"][data-period="month"]').click();
+  while(qaLoading)await new Promise(r=>setTimeout(r,20));
+  const monthCell=root.querySelector('.cost-cells.month .cost-cell').getBoundingClientRect();
+  const monthStart=root.querySelector('#cost-start');
+  result.dates=result.dates&&monthCell.width===monthCell.height&&!qaReport.costCalendar.customRange
+    &&monthStart.value==='2026-09-18T00:00'&&root.querySelector('#cost-end').value==='2026-10-19T00:00';
+  monthStart.value='2025-10-18T00:00';monthStart.dispatchEvent(new Event('change',{bubbles:true}));
+  result.dates=result.dates&&!!root.querySelector('.cost-range-error')&&!qaReport.costCalendar.customRange;
+  root.querySelector('[data-action="cost-period"][data-period="year"]').click();
+  while(qaLoading)await new Promise(r=>setTimeout(r,20));
+  result.costs=root.querySelectorAll('.cost-cells.year .cost-cell').length===365&&!root.querySelector('.cost-range-error');
   root.querySelector('[data-action="cost-mode"][data-mode="line"]').click();
   result.costs=result.costs&&!!root.querySelector('.cost-calendar .qa-chart');
   root.querySelector('[data-action="cost-period"][data-period="month"]').click();
+  while(qaLoading)await new Promise(r=>setTimeout(r,20));
   result.costs=result.costs&&!!root.querySelector('[data-action="cost-period"][data-period="month"].active');
   root.querySelector('[data-action="cost-mode"][data-mode="heatmap"]').click();
   root.querySelector('[data-action="cost-period"][data-period="year"]').click();
+  while(qaLoading)await new Promise(r=>setTimeout(r,20));
   root.querySelector('.cost-calendar').scrollIntoView();await new Promise(resolve=>requestAnimationFrame(resolve));
   const toolbar=root.querySelector('.qa-heading').getBoundingClientRect(),viewport=root.querySelector('.main').getBoundingClientRect();
   result.sticky=toolbar.top>=viewport.top-1&&toolbar.top<viewport.top+35;
@@ -1311,7 +1347,7 @@ window.__contextAppearanceSmoke=async()=>{
  render(true);
  const main=root.querySelector('.main'),events=root.querySelector('.events-plot');
  if(!events)return {ok:false,view,selected,detailsOpen,settingsOpen,statsLoading,statsThread:stats?.threadId,statsError,dragging,smoothingInteracting,plots:root.querySelectorAll('[data-plot]').length};
- main.scrollTop+=events.getBoundingClientRect().top-main.getBoundingClientRect().top-220;
+ main.scrollTop=(main.scrollHeight-main.clientHeight)/2;
  scrollEdges.refresh();await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
  const markers=[...events.querySelectorAll('.event-marker')];
  const separated=markers.every((a,i)=>markers.slice(i+1).every(b=>{const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.right<=y.left||y.right<=x.left||x.bottom<=y.top||y.bottom<=x.top;}));
@@ -1341,18 +1377,40 @@ for(const region of ['data-cloud-accounts','data-cloud-devices']){
 for(const action of ['cloud-save','cloud-run']){const a=root.querySelector(`[data-action="${action}"]`),b=holder.querySelector(`[data-action="${action}"]`);if(a&&b){a.disabled=b.disabled;a.textContent=b.textContent;}}}catch(error){notify(error.message);}}
 
 window.__contextLoginSmoke=async({preview=false}={})=>{
-  const wait=async predicate=>{for(let i=0;i<100;i++){if(predicate())return;await new Promise(r=>setTimeout(r,20));}throw Error('Login manager smoke timeout');};
+  const wait=async(predicate,stage)=>{for(let i=0;i<200;i++){if(predicate())return;await new Promise(r=>setTimeout(r,20));}throw Error('Login manager smoke timeout'+(stage?' at '+stage:''));};
   openSettings('accounts');await wait(()=>root.querySelectorAll('[data-login-profile]').length===2);
   if(root.querySelectorAll('[data-login-quota] .sidebar-credits').length!==2||root.querySelectorAll('[data-login-quota] [data-quota-reset]').length!==4)throw Error('Account cards missing quota summaries');
   const first=root.querySelector('[data-login-name]');first.value='Work sign-in';first.focus();await pollLogins();if(!first.isConnected||first.value!=='Work sign-in')throw Error('Login polling replaced draft');
   root.querySelector(`[data-action="login-rename"][data-id="${first.dataset.loginName}"]`).click();await wait(()=>loginState?.profiles.some(p=>p.name==='Work sign-in'));
   root.querySelector('#login-name').value='Added sign-in';root.querySelector('[data-action="login-add"]').click();await wait(()=>loginState?.profiles.length===3);
-  root.querySelector('[data-action="login-switch"][data-id="'+('b'.repeat(32))+'"]').click();await wait(()=>loginState?.activeId==='b'.repeat(32));
-  const added=loginState.profiles.find(p=>p.name==='Added sign-in');root.querySelector(`[data-action="login-remove"][data-id="${added.id}"]`).click();await wait(()=>loginState?.profiles.length===2);
-  closeSettings();render();const quick=root.querySelector('.sidebar-account-switch');if(!quick)throw Error('Missing sidebar quick switch');
+  const added=loginState.profiles.find(p=>p.name==='Added sign-in');
+  const addedSwitch=()=>root.querySelector('#sidebar-switch-'+added.id);
+  await refresh();await wait(()=>state?.quota?.accounts.some(a=>a.loginId===added.id&&a.awaitingQuota),'new account quota state');
+  render(true);
+  await wait(addedSwitch,'new account sidebar row');
+  if(!addedSwitch().closest('.sidebar-account').querySelector('.sidebar-account-waiting'))throw Error('New sign-in should appear before quota is read');
+  root.querySelector('.settings-dialog [data-action="login-switch"][data-id="'+('b'.repeat(32))+'"]').click();await wait(()=>loginState?.activeId==='b'.repeat(32),'settings quick switch');
+  root.querySelector(`[data-action="login-remove"][data-id="${added.id}"]`).click();await wait(()=>loginState?.profiles.length===2);
+  closeSettings();await refresh();await wait(()=>!addedSwitch(),'removed account sidebar row');
+  const chatListHeight=root.querySelector('.project-navigation').clientHeight;
+  let profiles=[];
+  for(let index=1;index<=6;index++)({profiles}=await api.invoke('account-switch',{action:'login',name:'Preview account '+index}));
+  await refresh();await wait(()=>root.querySelectorAll('.sidebar-account-list .sidebar-account').length===8,'account list overflow');
+  const accounts=root.querySelector('.sidebar-account-list'),navigation=root.querySelector('.project-navigation');
+  const last=accounts.lastElementChild,chatScroll=navigation.scrollTop;
+  if(accounts.scrollHeight<=accounts.clientHeight||navigation.clientHeight<Math.min(chatListHeight,440))throw Error('Account list took too much space from chats');
+  accounts.scrollTop=accounts.scrollHeight;
+  await new Promise(r=>requestAnimationFrame(r));
+  const accountScroll=accounts.scrollTop;
+  if(last.getBoundingClientRect().bottom>accounts.getBoundingClientRect().bottom+1||navigation.scrollTop!==chatScroll)throw Error('Account list did not scroll independently');
+  render(true);
+  if(root.querySelector('.sidebar-account-list').scrollTop!==accountScroll)throw Error('Account scroll position was lost on render');
+  for(const profile of profiles.slice(2))await api.invoke('account-switch',{action:'remove',id:profile.id});
+  await refresh();await wait(()=>root.querySelectorAll('.sidebar-account-list .sidebar-account').length===2,'account list cleanup');
+  const quick=root.querySelector('.sidebar-account-switch');if(!quick)throw Error('Missing sidebar quick switch');
   const nameStyle=getComputedStyle(root.querySelector('.sidebar-account-name'));if(Number(nameStyle.fontWeight)<600||parseFloat(nameStyle.lineHeight)<16)throw Error('Sidebar account label too small');
   quick.click();await wait(()=>loginState?.activeId===quick.dataset.id);openSettings('accounts');await pollLogins();
-  const result={ok:!!root.querySelector('[data-action="login-embedded"]')&&!/access_token|refresh_token|authUrl/.test(root.innerHTML),accounts:loginState.profiles.length,switched:true,renamed:true,removed:true,quickSwitch:true,quotaSummary:true};
+  const result={ok:!!root.querySelector('[data-action="login-embedded"]')&&!/access_token|refresh_token|authUrl/.test(root.innerHTML),accounts:loginState.profiles.length,switched:true,renamed:true,removed:true,quickSwitch:true,quotaSummary:true,independentAccountScroll:true};
   if(!preview)closeSettings();return result;
 };
 

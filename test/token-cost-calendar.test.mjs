@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {tokenCostCalendar} from '../src/core/token-cost-calendar.mjs';
+import {costPeriodDates,tokenCostCalendar,validCostRange} from '../src/core/token-cost-calendar.mjs';
 import {buildQuotaAnalytics} from '../src/core/quota-analytics.mjs';
 import {costCalendarView} from '../desktop/renderer/cost-calendar.mjs';
 const now=Date.parse('2026-10-19T01:30:00Z');
@@ -33,4 +33,33 @@ test('historical date selection and exact time ranges use the same records for h
  assert.equal(day.selectedDate,'2026-10-18');assert.equal(day.daily.at(-1).date,'2026-10-18');assert.equal(day.hourly[23].usd,0);assert.equal(day.hourly[0].requests,0);
  const range=tokenCostCalendar(requests,{...options,costDate:'2026-10-19',costStart:Date.parse('2026-10-18T16:30:00Z'),costEnd:Date.parse('2026-10-19T00:30:00Z')});
  assert.equal(range.customRange,true);assert.equal(range.daily.length,1);assert.equal(range.daily[0].requests,1);assert.equal(range.hourly.reduce((n,p)=>n+p.requests,0),1);assert.equal(range.monthly[0].usd,1.25);
+});
+
+test('cost presets use local dates and the rolling month clamps at the end of February',()=>{
+ assert.deepEqual(costPeriodDates('month','2026-03-31'),{start:'2026-02-28',end:'2026-04-01'});
+ assert.deepEqual(costPeriodDates('month','2028-03-31'),{start:'2028-02-29',end:'2028-04-01'});
+ for(const [costPeriod,first,length] of [['day','2026-10-19',1],['week','2026-10-13',7],['month','2026-09-19',31],['year','2025-10-20',365]]){
+   const calendar=tokenCostCalendar(requests,{...options,costPeriod});
+   assert.equal(calendar.daily[0].date,first);
+   assert.equal(calendar.daily.length,length);
+   assert.equal(calendar.daily.at(-1).date,'2026-10-19');
+   assert.equal(calendar.monthly.reduce((n,p)=>n+p.requests,0),calendar.daily.reduce((n,p)=>n+p.requests,0));
+ }
+});
+
+test('custom cost limits count local dates and use an exclusive end',()=>{
+ const timeZone='America/New_York', end=Date.parse('2026-11-02T00:00:00-05:00');
+ const check=(period,start,finish=end)=>validCostRange(period,Date.parse(start),finish,timeZone,end);
+ assert.equal(check('day','2026-11-01T00:00:00-04:00'),true);
+ assert.equal(check('day','2026-10-31T23:59:00-04:00'),false);
+ assert.equal(check('week','2026-10-26T00:00:00-04:00'),true);
+ assert.equal(check('week','2026-10-25T23:59:00-04:00'),false);
+ assert.equal(check('month','2026-10-01T00:00:00-04:00'),true);
+ assert.equal(check('month','2026-09-30T23:59:00-04:00'),false);
+ assert.equal(check('year','2025-11-01T00:00:00-04:00'),true);
+ assert.equal(check('year','2025-10-31T23:59:00-04:00'),false);
+ assert.equal(check('year','2026-11-01T00:00:00-04:00',end+86400001),false);
+ const day=tokenCostCalendar(requests,{...options,costPeriod:'day',costStart:Date.parse('2026-10-19T00:00:00+08:00'),costEnd:Date.parse('2026-10-19T09:00:00+08:00')});
+ assert.equal(day.hourly.at(-1).hour,8);
+ assert.equal(day.hourly.reduce((n,p)=>n+p.requests,0),day.daily[0].requests);
 });

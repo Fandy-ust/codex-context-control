@@ -19,7 +19,7 @@ async function scenario(enabled,interrupt=false,{smallCatalog=false,high=false,c
  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'ctc-compensate-')),home=path.join(temp,'codex'),control=path.join(temp,'control');fs.mkdirSync(home);fs.mkdirSync(control);
  const manager=createCompensationManager({home:control,allowExperimental:true});manager.setEnabled(enabled);
  const catalog=path.join(home,'models.json');const catalogData=JSON.parse(fs.readFileSync(new URL('./fixtures/models.json',import.meta.url)));Object.assign(catalogData.models[0],{max_context_window:enabled?16000000:model.max_context_window,effective_context_window_percent:model.effective_context_window_percent});fs.writeFileSync(catalog,JSON.stringify(catalogData));
- const requests=[];let child,bridge,sequence=0,holdNext=false;const events=[],pending=new Map(),input=new PassThrough(),output=new PassThrough();let stderr='';
+ const requests=[];let child,bridge,sequence=0,holdNext=false;const events=[],compactionAudit=[],pending=new Map(),input=new PassThrough(),output=new PassThrough();let stderr='';
  const server=http.createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;requests.push(JSON.parse(body));const n=requests.length;
   if(holdNext){holdNext=false;res.writeHead(200,{'content-type':'text/event-stream'});res.flushHeaders();return;}
   const items=[{id:'rs_'+n,type:'reasoning',summary:[],encrypted_content:'A'.repeat(ceiling?2667534:200000)},{id:'m_'+n,type:'message',role:'assistant',status:'completed',phase:'final',content:[{type:'output_text',text:'OK',annotations:[]}]}];
@@ -31,11 +31,11 @@ async function scenario(enabled,interrupt=false,{smallCatalog=false,high=false,c
  const call=(method,params)=>new Promise((resolve,reject)=>{const id=++sequence,timer=setTimeout(()=>{pending.delete(id);reject(Error(method+' timeout '+stderr.slice(-500)));},15000);pending.set(id,{resolve,reject,timer});input.write(JSON.stringify({id,method,params})+'\n');});
  try{
   child=spawn(binary,['app-server','--listen','stdio://'],{cwd:temp,env:{PATH:process.env.PATH,HOME:temp,TMPDIR:temp,CODEX_HOME:home},stdio:['pipe','pipe','pipe']});child.stderr.on('data',d=>stderr+=d.toString());
-  bridge=new Bridge(child,input,output,async()=>({model}),async id=>({policy:bridge.records.get(id)?.policy,model}),{accountingWindowLimit:enabled?16000000:null,nativeBudgetSupport:true,resolveNewChatBudget:async()=>({policy:interrupt?{...policy,window:700000,compact:600000,revision:0}:realPolicy}),resolveCompensation:createCompensationResolver({home,control,allowExperimental:!automatic,automatic})});
+  bridge=new Bridge(child,input,output,async()=>({model}),async id=>({policy:bridge.records.get(id)?.policy,model}),{reportContextCompaction:event=>compactionAudit.push(event),accountingWindowLimit:enabled?16000000:null,nativeBudgetSupport:true,resolveNewChatBudget:async()=>({policy:interrupt?{...policy,window:700000,compact:600000,revision:0}:realPolicy}),resolveCompensation:createCompensationResolver({home,control,allowExperimental:!automatic,automatic})});
   readline.createInterface({input:output}).on('line',line=>{const m=JSON.parse(line);events.push(m);if(!m.method&&pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}});
   await call('initialize',{clientInfo:{name:'compensation_test',version:'1'},capabilities:{experimentalApi:true}});input.write(JSON.stringify({method:'initialized'})+'\n');
   const id=(await call('thread/start',{model:'context-fixture',cwd:temp,ephemeral:false,approvalPolicy:'never',sandbox:'read-only',baseInstructions:'Reply OK.',developerInstructions:'Keep this test instruction.'})).thread.id;
-  async function turn(text,threadId=id){const offset=events.length;const result=await call('turn/start',{threadId,input:[{type:'text',text}],effort:'low'});for(let n=0;n<400;n++){const done=events.slice(offset).find(e=>e.method==='turn/completed'&&e.params.turn.id===result.turn.id);if(done){assert.equal(done.params.turn.status,'completed');await delay(80);return;}await delay(20);}throw Error('turn did not complete');}
+  async function turn(text,threadId=id){const offset=events.length;const result=await call('turn/start',{threadId,input:[{type:'text',text}],effort:'low'});for(let n=0;n<400;n++){const done=events.slice(offset).find(e=>e.method==='turn/completed'&&e.params.turn.id===result.turn.id);if(done){assert.equal(done.params.turn.status,'completed');const sample=events.slice(offset).find(e=>e.method==='thread/tokenUsage/updated'&&e.params.turnId===result.turn.id);assert.ok(sample,'native usage reports the matching turn ID');await delay(80);return;}await delay(20);}throw Error('turn did not complete');}
   await turn('First');
   if(interrupt){
    holdNext=true;
@@ -58,7 +58,9 @@ async function scenario(enabled,interrupt=false,{smallCatalog=false,high=false,c
    }
    for(let i=0;i<400&&(record.locked||!events.some(e=>e.method==='item/started'&&String(e.params.item?.type).toLowerCase()==='contextcompaction'));i++)await delay(20);
    const compactions=events.filter(e=>e.method==='item/started'&&String(e.params.item?.type).toLowerCase()==='contextcompaction').length;
-   assert.ok(compactions>0,'real-usage threshold must trigger native compaction');assert.equal(record.locked,false);assert.ok(record.lastUsage.totalTokens<realPolicy.compact);assert.equal(record.policy.window,realPolicy.window);
+   assert.ok(compactions>0,'real-usage threshold must trigger native compaction');
+   assert.ok(compactionAudit.some(e=>e.source==='manager_accounting'&&e.model===model.slug&&e.itemId),'native compaction item must match the manager accounting turn');
+   assert.equal(record.locked,false);assert.ok(record.lastUsage.totalTokens<realPolicy.compact);assert.equal(record.policy.window,realPolicy.window);
    await turn('Continue after protective compaction');assert.equal(record.locked,false);assert.equal(record.compensation.status,'active');assert.equal(record.policy.window,realPolicy.window);
    return {compactions};
   }

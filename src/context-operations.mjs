@@ -40,7 +40,7 @@ export function createContextOperations({load=()=>[],save=()=>{},now=Date.now,id
           if(thread.revision===value.revision&&thread.phase==='confirmed')update(value,{state:'confirmed'});
           else if(thread.revision===value.revision&&thread.phase==='awaiting_runtime_confirmation')update(value,{state:'awaiting_readback'});
           else if(thread.phase==='error')update(value,{state:'failed',reason:thread.message});
-          else if(['needs_observation','needs_compaction','waiting_bridge','connection_conflict','mismatch'].includes(thread.phase))update(value,{state:'blocked',reason:thread.phase});
+          else if(['needs_observation','metadata_missing','needs_compaction','waiting_bridge','connection_conflict','mismatch'].includes(thread.phase))update(value,{state:'blocked',reason:thread.phase});
           else if(thread.status==='active')update(value,{state:'waiting_for_idle'});
           else if(thread.phase==='reloading')update(value,{state:'executing'});
         }else if(value.state==='waiting_for_idle'){

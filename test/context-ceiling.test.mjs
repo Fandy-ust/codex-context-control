@@ -112,3 +112,18 @@ test('hidden-only catalogs are rejected even without a configured model',()=>{
   assert.equal(prepareContextCatalog({home,control:home,enabled:true,compensation:true}),null);
  }finally{fs.rmSync(home,{recursive:true,force:true});}
 });
+
+test('native compaction invalidates the old guard sample until a new usage event arrives',()=>{
+ const f=setup();try{
+  const server=(method,params)=>f.bridge.fromServer(JSON.stringify({method,params:{threadId:'chat',...params}}));
+  f.r.usageObservedAt=Date.now();f.r.usageTurnId='old';
+  const entries=[];f.bridge.reportContextCompaction=entry=>entries.push(entry);
+  server('item/completed',{turnId:'old',item:{id:'item',type:'contextCompaction'}});
+  assert.equal(entries[0].used,903990);assert.equal(entries[0].sameTurn,true);
+  assert.equal(f.bridge.turnUsage(f.r),0);
+  f.bridge.fromClient(JSON.stringify({id:23,method:'turn/start',params:{threadId:'chat',input:[{type:'text',text:' a'.repeat(50)}]}}));
+  assert.equal(f.writes[0].method,'turn/start');
+  server('thread/tokenUsage/updated',{turnId:'new',tokenUsage:{modelContextWindow:920000,last:{totalTokens:1000}}});
+  assert.equal(f.bridge.turnUsage(f.r),1000);
+ }finally{f.close();}
+});

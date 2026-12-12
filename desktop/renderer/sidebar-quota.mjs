@@ -77,11 +77,30 @@ export function sidebarAccounts(options){
   const accounts=[...(quota?.accounts||[])].filter(a=>a.showQuota!==false).sort((a,b)=>Number(b.current)-Number(a.current));
   const row=(value,cached=false)=>sidebarCredits({...options,quota:value,observation:value?.creditBaselines?.[selectedQuota(value,pool)?.id]??(cached?undefined:options.observation)})+sidebarQuota({...options,quota:value,cached});
   if(!accounts.length)return quota?.accounts?.length?'':`<div class="sidebar-footer-row">${row(quota)}</div>`;
-  return `<div class="sidebar-account-list">${accounts.map(account=>{
+  const fallback=quota.accounts.every(account=>account.awaitingQuota)&&quota.buckets?.length?`<div class="sidebar-footer-row">${row(quota)}</div>`:'';
+  return `<div id="sidebar-accounts" class="sidebar-account-list" data-sidebar-scroll="accounts" tabindex="0" role="region" aria-label="${e(t('账户剩余额度','Remaining account quota'))}">${fallback}${accounts.map(account=>{
     const current=account.current, value=current?{...quota,buckets:quota.buckets?.length?quota.buckets:account.buckets,creditBaselines:account.creditBaselines}: {...account,stale:false,loading:false};
     const label=account.label||account.scope.slice(-8),observed=account.updatedAt?new Date(account.updatedAt).toLocaleString():'';
     const switchLabel=t('快速切换到 {0}','Quick switch to {0}',label);
-    const quick=account.loginId&&!current?`<button class="sidebar-account-switch" data-action="login-switch" data-id="${e(account.loginId)}" data-name="${e(label)}" ${quota.accountSwitchBusy?'disabled':''} aria-label="${e(switchLabel)}" title="${e(switchLabel)}">⇄</button>`:'';
-    return `<div class="sidebar-account ${current?'current':'inactive'}"><div class="sidebar-account-name" title="${e(label+(current?' · '+t('当前登录','Signed in'):' · '+(account.remote?t('其他设备同步缓存','Cached observation from another device'):'')+' '+(account.sourceName||'')+' '+observed))}">${current?'<i aria-hidden="true"></i>':''}<span>${e(label)}${account.remote?' <small aria-hidden="true">☁</small>':''}</span>${quick}</div><div class="sidebar-footer-row">${row(value,!current)}</div></div>`;
+    const quick=account.loginId&&!current?`<button id="sidebar-switch-${e(account.loginId)}" class="sidebar-account-switch" data-action="login-switch" data-id="${e(account.loginId)}" data-name="${e(label)}" ${quota.accountSwitchBusy?'disabled':''} aria-label="${e(switchLabel)}" title="${e(switchLabel)}">⇄</button>`:'';
+    const summary=account.awaitingQuota?`<div class="sidebar-account-waiting sidebar-quota-empty">${e(t('尚无本机额度记录','No local quota snapshot yet'))}</div>`:`<div class="sidebar-footer-row">${row(value,!current)}</div>`;
+    const hint=[label,current?t('当前登录','Signed in'):account.awaitingQuota?t('本机已保存','Saved on this device'):account.remote?t('其他设备同步缓存','Cached observation from another device'):'',account.sourceName,observed].filter(Boolean).join(' · ');
+    return `<div class="sidebar-account ${current?'current':'inactive'}"><div class="sidebar-account-name" title="${e(hint)}">${current?'<i aria-hidden="true"></i>':''}<span>${e(label)}${account.remote?' <small aria-hidden="true">☁</small>':''}</span>${quick}</div>${summary}</div>`;
   }).join('')}</div>`;
+}
+
+export function quotaAccountIdentity(account,{t,escape:e,language='zh'}){
+  const date=Number.isFinite(account.subscriptionExpiresAt)
+    ?new Date(account.subscriptionExpiresAt).toLocaleDateString(language==='zh'?'zh-CN':'en-US',{year:'numeric',month:'short',day:'numeric'}):null;
+  const plan=typeof account.plan==='string'?account.plan.charAt(0).toUpperCase()+account.plan.slice(1):'';
+  return `<div class="quota-account-identity"><div class="row between"><strong class="truncate" title="${e(account.label)}">${e(account.label)}</strong><span class="tiny muted">${e(t(account.current?'当前登录':'本机已保存',account.current?'Signed in':'Saved on this device'))}</span></div><div class="row wrap tiny muted quota-account-meta">${plan?`<span>${e(plan)}</span>`:''}<span>${e(date?t('会员到期 · {0}','Membership expires · {0}',date):t('会员到期日暂不可用','Membership expiry unavailable'))}</span></div></div>`;
+}
+
+export function savedQuotaCard(account,{pool,t,escape:e,language='zh'}){
+  const bucket=selectedQuota(account,pool),windows=quotaWindows(bucket);
+  const balance=bucket?.unlimitedCredits?t('额外额度不限量','Unlimited extra credits'):
+    bucket?.creditBalance!=null?t('额外额度：{0}','Extra credits: {0}',bucket.creditBalance):
+    bucket?.hasCredits?t('额外额度可用','Extra credits available'):'';
+  const sync=quotaSyncLabel(account,{available:false,t,language});
+  return `<section class="quota-saved-account stack" data-local-quota-account="${e(account.id)}">${quotaAccountIdentity(account,{t,escape:e,language})}${bucket?`<div class="row wrap quota-account-summary">${windows.map(window=>`<span class="quota-snapshot-period ${quotaLevel(window.remainingPercent)}"><span class="muted">${e(quotaPeriod(window,t))}</span> <strong class="num">${e(t('剩余 {0}%','{0}% remaining',Math.round(window.remainingPercent)))}</strong></span>`).join('')}${balance?`<span class="tiny muted">${e(balance)}</span>`:''}</div><span class="tiny muted">${e(sync)}</span>`:`<span class="tiny muted">${e(t('尚无本机额度记录','No local quota snapshot yet'))}</span>`}</section>`;
 }

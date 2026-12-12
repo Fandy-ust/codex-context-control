@@ -34,6 +34,20 @@ test('OAuth addition is isolated, encrypted by the vault, cancellable and never 
   assert.deepEqual(fs.readdirSync(path.join(f.home,'account-login')),[]);
   await f.manager.command({action:'login'});await f.manager.command({action:'cancel'});await wait(()=>!f.manager.state().busy);assert.equal(f.manager.state().job.status,'failed');
 });
+test('browser sign-in and capture can save beyond the previous 20-account limit',async t=>{
+  const f=fixture(t);
+  f.setProfiles(Array.from({length:20},(_,index)=>auth(`saved-${index}`)));
+  await f.manager.command({action:'login',name:'New account'});
+  f.finish();await wait(()=>!f.manager.state().busy);
+  assert.equal(f.manager.state().profiles.length,21);
+  assert.equal(f.manager.state().profiles.find(profile=>profile.email==='second@example.test').name,'New account');
+  await f.manager.command({action:'capture'});
+  await f.manager.command({action:'capture'});
+  assert.equal(f.manager.state().profiles.length,22);
+  const reopened=createAccountSwitcher({home:f.home,codexHome:f.codexHome,secrets:f.vault});
+  t.after(()=>reopened.close());
+  assert.deepEqual(reopened.state().profiles,f.manager.state().profiles);
+});
 test('authorization link is available only during the active login and never persisted or in status',async t=>{
   const f=fixture(t);
   await assert.rejects(f.manager.command({action:'login-link'}),/已失效/);
@@ -302,4 +316,23 @@ test('automatic handoff refuses a restarted session instead of stopping it after
   const before=fs.readFileSync(path.join(f.codexHome,'auth.json'),'utf8');
   await assert.rejects(f.manager.command({action:'switch',id:credentialProfile(second,info(second)).id,confirmed:true},{automatic:true,expectedSourceId:credentialProfile(first,info(first)).id}),/new session/);
   assert.equal(stops,1);assert.equal(fs.readFileSync(path.join(f.codexHome,'auth.json'),'utf8'),before);assert.equal(f.opened,0);
+});
+
+test('reads membership expiry from matching local sign-ins and fills dates for pre-upgrade profiles',t=>{
+  const f=fixture(t),expiry='2026-12-20T12:00:00.000Z';
+  const signed=(id,workspace=id)=>{const value=auth(id);value.tokens.id_token='header.'+Buffer.from(JSON.stringify({email:value.testEmail,exp:2000000000,'https://api.openai.com/auth':{chatgpt_account_id:workspace,chatgpt_subscription_active_until:expiry}})).toString('base64url')+'.sig';return value;};
+  const first=signed('first'),second=signed('second'),invalid=signed('third','another-workspace');
+  assert.equal(credentialProfile(invalid,info(invalid)).subscriptionExpiresAt,null);
+  assert.equal(credentialProfile(auth('fourth'),info(auth('fourth'))).subscriptionExpiresAt,null);
+  fs.writeFileSync(path.join(f.codexHome,'auth.json'),JSON.stringify(first));
+  f.setProfiles([second]);
+  const {id,email,workspace,plan}=credentialProfile(second,info(second));
+  fs.writeFileSync(path.join(f.home,'account-switch.json'),JSON.stringify({profiles:[{id,email,workspace,plan}]}));
+  const upgraded=createAccountSwitcher({home:f.home,codexHome:f.codexHome,secrets:f.vault});
+  t.after(()=>upgraded.close());
+  const quota=upgraded.quotaProfiles();
+  assert.equal(quota.current.subscriptionExpiresAt,Date.parse(expiry));
+  assert.equal(quota.profiles[0].subscriptionExpiresAt,Date.parse(expiry));
+  assert.equal(quota.current.email,'first@example.test');
+  assert.doesNotMatch(JSON.stringify(quota),/id_token|access_token|refresh_token|header\./);
 });
