@@ -102,6 +102,17 @@ const tokens=value=>value==null?t('待观测','Unobserved'):amount(value)+' toke
 const current=()=>state?.threads.find(t=>t.id===selected);
 const phaseNames={connection_conflict:['接入进程冲突','Connection conflict'],extension_pending:['等待重开 Codex','Restart Codex'],compacting:['正在保护性压缩','Compacting'],confirmed:['窗口已确认','Window confirmed'],awaiting_runtime_confirmation:['预算已加载 · 待确认','Budget loaded · awaiting confirmation'],reloading:['正在应用','Applying'],waiting_for_idle:['等待轮次结束','Waiting for turn end'],queued:['等待轮次结束','Queued'],needs_compaction:['需要先压缩','Compaction needed'],needs_observation:['等待用量记录','Waiting for usage'],metadata_missing:['等待模型目录','Waiting for model catalog'],error:['需要处理','Needs attention'],mismatch:['需要处理','Readback mismatch'],saved:['已保存','Saved']};
 const phase=thread=>{const names=phaseNames[thread?.phase];return names?t(...names):thread?.connected?t('已接入','Connected'):t('尚未接入','Not connected');};
+let missingModels=[];
+if(mode==='main')api.onModels(ids=>{
+  if(JSON.stringify(missingModels)===JSON.stringify(ids))return;
+  missingModels=ids;
+  if(state)render();
+});
+function modelNotice(){
+  if(settingsOpen||!missingModels.length)return '';
+  const title=t('发现新模型','New models');
+  return `<button class="model-notice" data-action="refresh-codex-models" title="${e(missingModels.join(', '))}">↻ ${e(title)} · ${e(missingModels[0])}</button>`;
+}
 function notify(message){const node=document.querySelector('#toast');node.textContent=t(message);node.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>node.style.display='none',6500);}
 function openChatContextLog(chat){
   const dialog=document.querySelector('#context-log-dialog');
@@ -255,7 +266,7 @@ function render(force=false){
   const settingsScroll=root.querySelector('.settings-body')?.scrollTop||0;
   const focusID=document.activeElement?.closest('.details-page,.sidebar-account-list')?document.activeElement.id:null;
   const body=settingsOpen?settingsUnderlay:view==='queue-task'?queueTaskEditor({draft:queueTaskDraft,tab:queueTaskTab,expanded:queueExpanded,modelOpen:queueModelOpen,previews:queuePreviews,quota:state?.quota,models:state?.queueModels??[],chats:state?.threads??[],id:queueID,e,t}):view==='queue'?queueDetail({quota:state?.quota,id:queueID,queues:state?.taskQueues,chats:state?.threads??[],e,t}):view==='quota'?quotaAnalyticsView({forecastOverlay:qaForecastOverlay,outlookMetric:qaOutlookMetric,outlookOverlay:qaOutlookOverlay,outlookOverlayCount:qaOutlookOverlayCount,outlookSmoothing:qaOutlookSmoothing,outlookStartText:qaOutlookStart,outlookEndText:qaOutlookEnd,report:qaReport,section:qaSection,period:qaPeriod,costPeriod:qaCostPeriod,costMode:qaCostMode,analysisMode:qaAnalysisMode,costStartText:qaCostStart,costEndText:qaCostEnd,costRangeError:qaCostRangeError,loading:qaLoading,error:qaError,days:qaDays,selectedScope:qaScope,selectedModel:qaModel,e,t}):`${preferences.demo?demoBanner():''}${editingDefaults()?defaultsPage():chatPage()}`;
-  root.innerHTML=`<div class="shell ${view==='quota'?'analytics-shell':''}" style="--sidebar-width:${visibleSidebarWidth()}px" ${settingsOpen?'inert':''}>${view==='quota'?'':sidebar()}<main class="main" id="main-content" data-view="${view}" data-chat-id="${e(selected)}">${body}</main></div>${settingsOpen?settingsDialog():''}`;
+  root.innerHTML=`<div class="shell ${view==='quota'?'analytics-shell':''}" style="--sidebar-width:${visibleSidebarWidth()}px" ${settingsOpen?'inert':''}>${view==='quota'?'':sidebar()}<main class="main" id="main-content" data-view="${view}" data-chat-id="${e(selected)}">${body}</main></div>${modelNotice()}${settingsOpen?settingsDialog():''}`;
   const newMain=root.querySelector('.main');for(const [i,d]of [...newMain.querySelectorAll('details')].entries())if(open.includes(i))d.open=true;const targetScroll=['queue','queue-task'].includes(view)?(same?scroll:0):detailsOpen?(detailsRestoreScroll??(same?scroll:detailsScrollByChat.get(selected)||0)):scroll;
   if(newMain.querySelector('#phase')){newMain.querySelector('#phase').textContent=phase(current());newMain.querySelector('#phase').title=t(current()?.message||'');}
   if(settingsOpen)root.querySelector('.settings-body').scrollTop=settingsScroll;
@@ -304,7 +315,9 @@ function experimentalSettings(){
   return contextReminderSettings(reminders,reminderDraft,{e,t,busy,available:serviceAvailable,expanded:reminderExpanded,dirty:reminderDirty,preview:reminderPreview});
 }
 function generalSettings(){
-  return `<div class="content"><section class="card stack"><h2>${e(t('语言','Language'))}</h2><select id="language" aria-label="${e(t('语言','Language'))}"><option value="auto" ${preferences.selection==='auto'?'selected':''}>${e(t('自动（按时区）','Automatic (time zone)'))}</option><option value="zh" ${preferences.selection==='zh'?'selected':''}>中文</option><option value="en" ${preferences.selection==='en'?'selected':''}>English</option></select></section><section class="card stack"><div class="row between"><div><h2>${e(t('窗口快捷键','Window shortcut'))}</h2><p class="tiny muted">${e(shortcutEnabled?shortcutLabel(shortcutDraft):t('已关闭','Disabled'))}</p></div><button data-action="settings-tab" data-tab="shortcut">${e(t('修改','Edit'))}</button></div></section></div>`;
+  return `<div class="content"><section class="card stack"><h2>${e(t('语言','Language'))}</h2><select id="language" aria-label="${e(t('语言','Language'))}"><option value="auto" ${preferences.selection==='auto'?'selected':''}>${e(t('自动（按时区）','Automatic (time zone)'))}</option><option value="zh" ${preferences.selection==='zh'?'selected':''}>中文</option><option value="en" ${preferences.selection==='en'?'selected':''}>English</option></select></section>
+    <section class="card stack"><label class="row between" for="speed-summary"><span>${e(t('显示 Codex Speed 每轮统计'))}</span><input type="checkbox" class="switch" id="speed-summary" ${preferences.showSpeedSummary!==false?'checked':''}></label>
+    <p class="tiny muted">${e(t('关闭后仍记录速度和用量。从下一轮结束时生效。'))}</p></section><section class="card stack"><div class="row between"><div><h2>${e(t('窗口快捷键','Window shortcut'))}</h2><p class="tiny muted">${e(shortcutEnabled?shortcutLabel(shortcutDraft):t('已关闭','Disabled'))}</p></div><button data-action="settings-tab" data-tab="shortcut">${e(t('修改','Edit'))}</button></div></section></div>`;
 }
 function contextSettings(){
   const ext=state?.contextExtension;
@@ -380,13 +393,13 @@ window.__contextSettingsSmoke=async()=>{
   const waitReminder=async check=>{for(let n=0;n<150&&!check();n++)await new Promise(resolve=>setTimeout(resolve,20));if(!check())throw Error('Reminder editor action timed out');};
   root.querySelector('#context-reminder-experiment').open=true;
   const editReminder=(selector,value)=>{const field=root.querySelector(selector);field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));};
-  editReminder('#reminder-prompt','Keep the loaded budget. Experiment smoke marker.');editReminder('#reminder-template','Smoke tokens={context_tokens_raw}');editReminder('#reminder-toolCalls','2');
+  editReminder('#reminder-prompt','Keep the loaded budget. Experiment smoke marker.');editReminder('#reminder-template','Smoke tokens={context_tokens_raw}');
   root.querySelector('[data-action="reminder-preview"]').click();await waitReminder(()=>reminderPreview.includes('Smoke tokens='));
   let reminderEditing=!!root.querySelector('.reminder-preview')&&reminderDirty;
-  root.querySelector('[data-action="reminder-save"]').click();await waitReminder(()=>!reminderDirty&&state?.contextReminders?.config?.frequency.toolCalls===2);
-  closeSettings();await window.__contextSettingsPreview('experimental');reminderEditing=reminderEditing&&root.querySelector('#reminder-prompt').value.includes('Experiment smoke marker')&&root.querySelector('#reminder-toolCalls').value==='2';
+  root.querySelector('[data-action="reminder-save"]').click();await waitReminder(()=>!reminderDirty&&state?.contextReminders?.config?.prompt.includes('Experiment smoke marker'));
+  closeSettings();await window.__contextSettingsPreview('experimental');reminderEditing=reminderEditing&&root.querySelector('#reminder-prompt').value.includes('Experiment smoke marker')&&!root.querySelector('#reminder-toolCalls');
   root.querySelector('[data-action="reminder-defaults"]').click();reminderEditing=reminderEditing&&reminderDirty&&root.querySelector('#reminder-prompt').value.includes('at most 100K');
-  root.querySelector('[data-action="reminder-save"]').click();await waitReminder(()=>!reminderDirty&&state?.contextReminders?.config?.frequency.toolCalls===6);
+  root.querySelector('[data-action="reminder-save"]').click();await waitReminder(()=>!reminderDirty&&state?.contextReminders?.config?.prompt.includes('at most 100K'));
   closeSettings();
   const chatToggle=()=>root.querySelector('[data-chat-context-reminders]');
   let scopedReminders=!chatToggle();
@@ -778,12 +791,12 @@ root.addEventListener('click',async event=>{const button=event.target.closest('[
       }catch(error){setNotice(error.message,true);throw error;}return;
     }
     if(action==='scan'){await run('scan');await refresh();if(settingsOpen)render();return;}
-    if(action==='refresh-model-prices'||action==='refresh-codex-models'){
+    if(action==='refresh-codex-models'){await run(action);await refresh();render();return;}
+    if(action==='refresh-model-prices'){
       const result=await run(action);
       if(!result)return;
       await refresh();
-      if(action==='refresh-codex-models')notify(t('已刷新 {0} 个 Codex 模型','Refreshed {0} Codex models',result.count));
-      else if(result.updatedModels?.length)notify(t('已更新模型价格：{0}','Updated model prices: {0}',result.updatedModels.join(', ')));
+      if(result.updatedModels?.length)notify(t('已更新模型价格：{0}','Updated model prices: {0}',result.updatedModels.join(', ')));
       else notify(t('已核对 {0} 个模型的官方价格，费率无变化','Checked official prices for {0} models. No rates changed.',result.count));
       return;
     }
@@ -846,6 +859,13 @@ root.addEventListener('change',async event=>{
     return;
   }
   if(['qa-days','qa-scope','qa-pool','qa-outlook-pool','qa-model'].includes(event.target.id)){if(event.target.id==='qa-model')qaModel=event.target.value;else if(event.target.id==='qa-days')qaDays=Number(event.target.value);else if(event.target.id==='qa-scope'){qaScope=event.target.value;qaPool='';}else qaPool=event.target.value;await loadQuotaAnalytics(true);return;}const target=event.target;try{
+  if(target.id==='speed-summary'){
+    target.disabled=true;
+    try{preferences.showSpeedSummary=(await api.invoke('speed-summary',{enabled:target.checked})).enabled;}
+    catch(error){target.checked=preferences.showSpeedSummary!==false;window.alert(error.message);}
+    finally{target.disabled=false;}
+    return;
+  }
   if(target.id==='auto-check-updates'){const result=await api.invoke('update-preferences',{enabled:target.checked});preferences.autoCheckUpdates=result.enabled;}
   if(target.id==='language'){await api.invoke('language',{selection:target.value});preferences=await api.invoke('preferences');render();}
   if(target.id==='cost-pricing'){
@@ -876,7 +896,7 @@ root.addEventListener('change',async event=>{
   if(target.id==='smoothing'){clearTimeout(smoothingTimer);period=Number(target.value);hover=null;drawCharts();}
 }catch{await refresh();}});
 root.addEventListener('toggle',event=>{if(event.target.id==='context-reminder-experiment')reminderExpanded=event.target.open;},true);
-root.addEventListener('input',event=>{if(event.target.id==='reminder-prompt'||event.target.id==='reminder-template'){reminderDraft[event.target.id==='reminder-prompt'?'prompt':'template']=event.target.value;reminderDirty=true;reminderPreview='';}if(event.target.dataset.reminderFrequency){reminderDraft.frequency[event.target.dataset.reminderFrequency]=event.target.value===''?null:Number(event.target.value);reminderDirty=true;reminderPreview='';}if(event.target.id==='shortcut-input'&&!shortcutRecording){shortcutDraft=event.target.value;shortcutDirty=true;}if(event.target.id==='smoothing'){period=Number(event.target.value);document.getElementById('smoothing-label').textContent=period<2?t('关闭','Off'):'EMA '+period;clearTimeout(smoothingTimer);smoothingTimer=setTimeout(()=>{hover=null;if(detailsOpen)drawCharts();},120);}});
+root.addEventListener('input',event=>{if(event.target.id==='reminder-prompt'||event.target.id==='reminder-template'){reminderDraft[event.target.id==='reminder-prompt'?'prompt':'template']=event.target.value;reminderDirty=true;reminderPreview='';}if(event.target.id==='shortcut-input'&&!shortcutRecording){shortcutDraft=event.target.value;shortcutDirty=true;}if(event.target.id==='smoothing'){period=Number(event.target.value);document.getElementById('smoothing-label').textContent=period<2?t('关闭','Off'):'EMA '+period;clearTimeout(smoothingTimer);smoothingTimer=setTimeout(()=>{hover=null;if(detailsOpen)drawCharts();},120);}});
 document.addEventListener('keydown',event=>{
   if(!shortcutRecording)return;event.preventDefault();event.stopImmediatePropagation();
   if(event.key==='Escape'){finishShortcutRecording();return;}

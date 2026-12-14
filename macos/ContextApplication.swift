@@ -44,6 +44,11 @@ import AppKit
         statusController.beforeRebuild={[weak self] in self?.closeContextMenu()}
         statusController.onChange={[weak self] in self?.publishStatus()}
         mainWindow.onVisibilityChanged={[weak self] visible in self?.publishStatus(windowVisible:visible)}
+        model.quotaResetNotifier.openModels={[weak self] in
+            guard let self else{return}
+            self.showSettings()
+            Task{await self.model.confirmModelRefresh()}
+        }
         statusController.start()
         updateStatusIcon()
         model.loadGlobalShortcutSettings()
@@ -85,6 +90,7 @@ import AppKit
             refreshInProgress=false
             if refreshPending{refreshPending=false;refreshNow();return}
             let visible=mainWindow.isActivelyVisible
+            model.observeModels(visible:visible)
             let delay=RefreshSchedule.interval(menuVisible:menuPanel?.isVisible==true,settingsVisible:visible,runningChats:model.runningChats.count,connected:model.bridgeCount>0,serviceAvailable:model.serviceAvailable)
             let timer=Timer(timeInterval:delay,repeats:false){[weak self] _ in Task{@MainActor [weak self] in self?.refreshNow()}}
             timer.tolerance=RefreshSchedule.tolerance(for:delay);refreshTimer=timer;RunLoop.main.add(timer,forMode:.common)

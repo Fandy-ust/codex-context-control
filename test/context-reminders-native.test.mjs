@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {installQueueCLI} from '../src/cli-launcher.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,7 +22,7 @@ test('installed native Codex discovers all reminder hooks without trust bypass o
   try{
     await call('initialize',{clientInfo:{name:'context_reminder_discovery_test',version:'1'},capabilities:{experimentalApi:true}});child.stdin.write('{"method":"initialized"}\n');
     const result=await call('hooks/list',{cwds:[temp]});const entries=result.data;assert.equal(entries.length,1);assert.deepEqual(entries[0].errors,[]);assert.deepEqual(entries[0].warnings,[]);
-    const own=entries[0].hooks.filter(h=>h.handler?.command?.includes('context-reminder-hook.mjs')||h.command?.includes('context-reminder-hook.mjs'));
+    const own=entries[0].hooks.filter(h=>h.handler?.command?.includes('reminder-hook')||h.command?.includes('reminder-hook'));
     // The runtime publishes handler metadata directly; retain the whole list
     // in assertion diagnostics if its shape changes.
     const hooks=own.length?own:entries[0].hooks;
@@ -44,7 +45,8 @@ for(const trust of ['modified','trusted'])test(`native Codex model input with ${
   fs.copyFileSync(catalog,path.join(codex,'models_cache.json'));
   fs.writeFileSync(path.join(codex,'config.toml'),`model="context-fixture"\nmodel_provider="fixture"\nmodel_catalog_json=${JSON.stringify(catalog)}\n[model_providers.fixture]\nname="Loopback"\nbase_url="http://127.0.0.1:${fixture.port}/v1"\nwire_api="responses"\nrequires_openai_auth=false\nsupports_websockets=false\n[analytics]\nenabled=false\n[feedback]\nenabled=false\n`);
   const env={...process.env,CODEX_HOME:codex,CONTEXT_CONTROL_HOME:home,CONTEXT_CONTROL_CODEX_HOME:codex,CONTEXT_CONTROL_REAL_CODEX:binary,CONTEXT_CONTROL_NEW_CHAT_DEFAULTS:'0'};
-  const manager=createContextReminders({home,codex,command:()=>contextReminderCommand({home,node:process.execPath})});
+  installQueueCLI({home,node:process.execPath,codeRoot:fileURLToPath(new URL('../',import.meta.url))});
+  const manager=createContextReminders({home,codex});
   manager.setEnabled(true);manager.setAllChats(true);
   // The wrapper's children inherit its process directory. Windows can keep
   // that directory locked during cleanup, so set the fixture cwd per thread.

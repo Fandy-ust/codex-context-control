@@ -8,7 +8,7 @@ import UserNotifications
     private var authorizationTask:Task<Bool,Never>?
     func observe(_ event:QuotaResetEvent?,enabled:Bool,stale:Bool){
         guard Bundle.main.bundleIdentifier != nil else{return}
-        if notificationCenter == nil{notificationCenter=UNUserNotificationCenter.current();notificationCenter?.delegate=self}
+        if notificationCenter == nil{notificationCenter=UNUserNotificationCenter.current();if key=="quota-reset-notification-delivered"{notificationCenter?.delegate=self}}
         guard let center=notificationCenter else{return}
         if enabled && authorizationTask == nil {
             authorizationTask=Task{(try? await center.requestAuthorization(options:[.alert,.sound])) ?? false}
@@ -32,7 +32,15 @@ import UserNotifications
             catch{NSLog("Quota notification delivery failed: %@",error.localizedDescription)}
         }
     }
-    func post(title:String,body:String){
+    var openModels:(()->Void)?
+    nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler completionHandler:@escaping ()->Void){
+        if response.notification.request.identifier=="codex-models" && response.actionIdentifier==UNNotificationDefaultActionIdentifier {
+            Task{@MainActor in self.openModels?()}
+        }
+        completionHandler()
+    }
+    func post(title:String,body:String,models:Bool=false){
+        if models{notificationCenter?.delegate=self}
         guard let center=notificationCenter else{return}
         if authorizationTask == nil {
             authorizationTask=Task{(try? await center.requestAuthorization(options:[.alert,.sound])) ?? false}
@@ -42,7 +50,7 @@ import UserNotifications
             let settings=await center.notificationSettings()
             guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else{return}
             let content=UNMutableNotificationContent();content.title=title;content.body=body
-            do{try await center.add(UNNotificationRequest(identifier:UUID().uuidString,content:content,trigger:nil))}
+            do{try await center.add(UNNotificationRequest(identifier:models ? "codex-models":UUID().uuidString,content:content,trigger:nil))}
             catch{NSLog("Context notification delivery failed: %@",error.localizedDescription)}
         }
     }

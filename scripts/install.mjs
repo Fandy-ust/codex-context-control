@@ -1,6 +1,6 @@
 import {createCompensationManager} from '../src/compaction-compensation.mjs';
 import {createContextReminders,contextReminderCommand} from '../src/context-reminders.mjs';
-import {installQueueCLI,removeQueueCLI} from '../src/cli-launcher.mjs';
+import {installQueueCLI,removeQueueCLI,installedHookCommand} from '../src/cli-launcher.mjs';
 import {editOwnedHook} from '../src/hooks.mjs';
 import fs from 'node:fs';
 import {prepareUpgrade,inheritedSettings,completeUpgrade} from '../src/upgrade-state.mjs';
@@ -21,7 +21,6 @@ import {installMacRuntimeLauncher} from '../src/platform/macos-runtime-launcher.
 
 const repo=fileURLToPath(new URL('../',import.meta.url));
 const applications=process.env.CONTEXT_CONTROL_APPLICATIONS || path.join(os.homedir(),'Applications');
-const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
 let nodeBinary=(process.env.PATH||'').split(path.delimiter).map(dir=>path.join(dir,'node')).find(file=>{try{return fs.realpathSync(file)===fs.realpathSync(process.execPath);}catch{return false;}})||process.execPath;
 const hooksFile=path.join(codexHome,'hooks.json');
 const installedApp=path.join(applications,'Codex Context Control.app');
@@ -67,17 +66,16 @@ createCompensationManager({home:root}).setEnabled(false);
   });
   const shim=path.join(root,'bin/codex-context');
   installMacRuntimeLauncher({source:path.join(builtPanel,'Contents/Helpers/ContextRuntimeLauncher'),shim,node:nodeBinary,wrapper:path.join(code,'src/wrapper.mjs'),original:binary,home:root});
-  const hookCommand=`${quote(nodeBinary)} ${quote(path.join(code,'src/cli.mjs'))} hook`;
+  const hookCommand=installedHookCommand(root,'hook');
   const appPath=binary.split('/Contents/')[0];
   const info=spawnSync('/usr/libexec/PlistBuddy',['-c','Print :CFBundleExecutable',path.join(appPath,'Contents/Info.plist')],{encoding:'utf8'});
   if(info.status!==0)throw new Error('无法读取 Codex 应用入口');
   const bundle=spawnSync('/usr/libexec/PlistBuddy',['-c','Print :CFBundleIdentifier',path.join(appPath,'Contents/Info.plist')],{encoding:'utf8'}).stdout.trim();
   const desktopExecutable=path.join(appPath,'Contents/MacOS',info.stdout.trim());
   const previousSettings=readJSON(path.join(root,'settings.json'),{});
-  if(previousSettings.hookCommand&&previousSettings.hookCommand!==hookCommand)editHook(previousSettings.hookCommand,true);
   atomicJSON(path.join(root,'settings.json'),inheritedSettings(previousSettings,{version:1,realBinary:binary,node:nodeBinary,hookCommand,desktopExecutable,desktopBundleId:bundle,shim,installedApp,launcherApp}));
   installQueueCLI({home:root,node:nodeBinary,codeRoot:code});
-  createContextReminders({command:()=>contextReminderCommand({home:root,node:nodeBinary,codeRoot:code})}).reconcile();
+  createContextReminders({command:()=>contextReminderCommand({home:root})}).reconcile();
   // Keep native runtime helpers discoverable beside the shim without changing signed apps.
   const binDir=path.dirname(binary);for(const name of fs.readdirSync(binDir)){
     if(name==='codex'||name==='context-manager')continue;const link=path.join(root,'bin',name);try{fs.unlinkSync(link);}catch{}
@@ -87,7 +85,7 @@ createCompensationManager({home:root}).setEnabled(false);
   replaceDirectory(installedApp,stage=>{fs.cpSync(builtPanel,stage,{recursive:true});const check=spawnSync('/usr/bin/codesign',['--verify','--strict',stage],{encoding:'utf8'});if(check.status!==0)throw Error('安装应用签名校验失败：'+check.stderr);});
   // Preserve the signed native bundle: CFBundleExecutable must name the real
   // application process so macOS can attribute its menu-bar entry correctly.
-  editHook(hookCommand);
+  editOwnedHook({file:hooksFile,home:root,command:hookCommand,previousCommand:previousSettings.hookCommand});
   if(!process.argv.includes('--no-auto-start')){
     enableAutomaticStartup(shim);
     fs.rmSync(launcherApp,{recursive:true,force:true});

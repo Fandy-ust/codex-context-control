@@ -61,6 +61,10 @@
       "method": "POST",
       "path": "/models/prices/refresh"
     },
+    "check-codex-models": {
+      "method": "POST",
+      "path": "/models/codex/check"
+    },
     "refresh-codex-models": {
       "method": "POST",
       "path": "/models/codex/refresh"

@@ -64,7 +64,7 @@ if(!enhanced){
         if(op==='queue-start'){try{return await bridge.startAutomatic(p.id,p.task);}catch(error){const task=bridge.records.get(p.id)?.automaticTask;if(task?.executionId===p.task.executionId&&task.status==='running')return task;return {executionId:p.task.executionId,taskId:p.task.taskId,status:'error',error:error.message,errorConfirmed:task?.executionId!==p.task.executionId||task.errorConfirmed===true,errorCode:error.code??task?.errorCode??null};}}
         if(op==='queue-prepare')return bridge.prepareAutomatic(p.id);
         if(op==='queue-interrupt')return bridge.interruptAutomatic(p.id,p.executionId);
-        if(op==='credits-stop')return bridge.interruptCurrentTurns();
+        if(op==='credits-stop')return bridge.interruptCurrentTurns(p?.expectedTurns);
         if(op==='account-prepare')return bridge.prepareAccountSwitch();
         if(op==='account-release')return bridge.releaseAccountSwitch();
         throw new Error('不支持的运行时操作');

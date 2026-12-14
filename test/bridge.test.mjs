@@ -30,6 +30,47 @@ function fixture(publish,options){
   const close=()=>{bridge.frontLines.close();bridge.backLines.close();input.destroy();output.destroy();child.stdin.destroy();child.stdout.destroy();};
   return {bridge,record,writes,close};
 }
+test('a quota failure allows a budget reload and exactly one subsequent manual turn', async () => {
+  const f = fixture(async () => ({}));
+  const calls = [];
+  f.bridge.rpc = async method => {
+    calls.push(method);
+    if (method !== 'thread/resume') return {};
+    return {thread:{id:'chat',status:{type:'systemError'}},model:'fixture',sandbox:{type:'readOnly'}};
+  };
+  try {
+    const turn = {id:'failed', status:'failed', error:{codexErrorInfo:'usageLimitExceeded'}};
+    f.bridge.fromServer(JSON.stringify({method:'turn/completed',params:{threadId:'chat',turn}}));
+    f.bridge.fromServer(JSON.stringify({method:'thread/status/changed',params:{threadId:'chat',status:{type:'systemError'}}}));
+    assert.equal(f.record.status, 'idle');
+    assert.equal(f.record.lastTurnStatus, 'failed');
+    f.bridge.setPolicy('chat', policy(715790,643000,2), model);
+    await until(() => f.record.appliedRevision === 2 && !f.record.locked);
+    assert.equal(calls.filter(m => m === 'thread/unsubscribe').length, 1);
+    assert.equal(f.writes.length, 0);
+    const message = {id:7,method:'turn/start',params:{threadId:'chat',input:[]}};
+    f.bridge.fromClient(JSON.stringify(message));
+    await until(() => f.writes.length > 0);
+    assert.deepEqual(f.writes, [message]);
+  } finally { f.close(); }
+});
+
+test('a turn starting during the reload check prevents detaching the thread', async () => {
+  const f = fixture(async () => ({}));
+  const calls = [];
+  f.bridge.rpc = async method => {
+    calls.push(method);
+    f.bridge.fromServer(JSON.stringify({method:'turn/started',params:{threadId:'chat',turn:{id:'new'}}}));
+    return {thread:{id:'chat',status:{type:'systemError'}},model:'fixture',sandbox:{type:'readOnly'}};
+  };
+  try {
+    f.bridge.setPolicy('chat', policy(715790,643000,2), model);
+    await until(() => f.record.phase === 'error');
+    assert.deepEqual(calls, ['thread/resume']);
+    assert.equal(f.record.status, 'active');
+  } finally { f.close(); }
+});
+
 test('tracked compaction checks the exact turn, model, budget and history before native execution and reports completion',async()=>{
  const f=fixture(async()=>({})),reports=[],compactions=[];f.bridge.onContextOperation=value=>reports.push(value);f.bridge.reportContextCompaction=value=>compactions.push(value);
  Object.assign(f.record,{turnId:'turn',policy:policy(500000,420000,1),policyVersion:1});

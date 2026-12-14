@@ -1,3 +1,5 @@
+import {createCatalogCheck,refreshCatalog} from './codex-models.mjs';
+import {createModelRestart} from './model-restart.mjs';
 import {hotChatIds,HOT_CHAT_LIMIT} from './core/hot-chats.mjs';
 import {CodexRestore} from './codex-restore.mjs';
 import {CodexPowerProtection} from './codex-power-protection.mjs';
@@ -88,21 +90,27 @@ export async function startDaemon() {
     if(desktop.length===1&&desktop[0].pickerModels)return desktop[0].pickerModels;
     return [...(store.catalog?.values()??[])].filter(m=>m.visibility!=='hidden').map(m=>({id:m.slug,name:m.display_name||m.slug,efforts:(m.supported_reasoning_levels??[]).map(e=>e.effort),defaultEffort:m.default_reasoning_level??null}));
   }
-  async function refreshCodexModels(){
-    if(codexModelRefresh)return codexModelRefresh;
-    const peers=[...bridges].filter(([,entry])=>entry.modelListVersion===1);
-    if(peers.length!==1)throw Error('请打开或重启 Codex，并确保只有一个桌面接入后再刷新模型列表');
-    const [[peer,entry]]=peers;
-    codexModelRefresh=(async()=>{
-      const models=await peer.call('list-picker-models',{},18000);
-      if(bridges.get(peer)!==entry||accountTransition)throw Error('Codex 连接已变化，请重新刷新模型列表');
-      if(!Array.isArray(models)||!models.length)throw Error('Codex 未返回可用模型');
-      store.catalogStamp=null;
-      store.model(null);
-      entry.pickerModels=models;
-      return {count:models.length};
-    })().finally(()=>{codexModelRefresh=null;});
-    return codexModelRefresh;
+  const checkModels=createCatalogCheck();
+  async function refreshCodexModels(params){
+    if(codexModelRefresh||accountTransition||codexRestore.active||queueAccountAuto.state().busy)throw Error('请稍后重试');
+    codexModelRefresh=true;
+    try{
+      const result={};
+      if(!Object.hasOwn(params,'token')){
+        const models=await refreshCatalog();
+        store.catalogStamp=null;
+        store.model(null);
+        for(const entry of bridges.values())if(entry.modelListVersion)entry.pickerModels=models;
+        result.count=models.length;
+        result.ids=models.map(model=>model.id);
+      }
+      if(params.confirmed!==true||Object.hasOwn(params,'token')&&(!params.token||typeof params.token!=='string'))return result;
+      try{return {...result,...await restartModels(params.token)};}
+      catch(error){
+        integrationLog('model_restart.skipped',{message:error.message});
+        return {...result,restart:'manual'};
+      }
+    }finally{codexModelRefresh=false;}
   }
   let modelPriceTimer;
   function checkMissingPrices(){
@@ -189,7 +197,12 @@ export async function startDaemon() {
     inspect:id=>accountSwitcher.inspect(id),ready:readyForAutoSwitch,openDesktop:async()=>{await launchDesktop();accountSwitcher.opened(accountSwitcher.state().activeId);},
     switchAccount:async(id,context)=>{try{return await accountSwitcher.command({action:'switch',id,confirmed:true,open:false},context);}finally{passiveQuota.invalidate();quota.invalidate();}},
     refreshCurrent:async()=>{await quota.refresh(true);return currentQueueAccount();}});
-  const accountAutoTimer=setInterval(()=>void queueAccountAuto.tick().catch(()=>{}),3000);accountAutoTimer.unref();
+  const restartModels=createModelRestart({
+    bridges,queues:taskQueues,launch:launchDesktop,
+    threads:()=>[...owners.keys()].map(id=>store.data.threads[id]).filter(Boolean),
+    busy:()=>accountTransition||codexRestore.active||queueAccountAuto.state().busy||quotaActivation.state().busy||creditsProtection.state().busy
+  });
+  const accountAutoTimer=setInterval(()=>{if(!codexModelRefresh)void queueAccountAuto.tick().catch(()=>{});},3000);accountAutoTimer.unref();
   function taskQueueState(){return {...taskQueues.list(),accountSwitch:queueAccountAuto.state()};}
   if(root===defaultRoot()){const scan=async()=>{let delay=10000;try{const progress=await quotaAnalytics.scan({includeIds:criticalThreadIds()});if(progress.pending)delay=1000;}catch{}analyticsTimer=setTimeout(scan,delay);analyticsTimer.unref();};analyticsTimer=setTimeout(scan,3000);analyticsTimer.unref();}
   if(root===defaultRoot()){const initial=setTimeout(()=>quota.refresh().catch(()=>{}),1500);initial.unref();const polling=setInterval(()=>quota.refresh().catch(()=>{}),10000);polling.unref();}
@@ -486,6 +499,7 @@ export async function startDaemon() {
         const report=speedReport(params.id,await contextStatistics.speedReport(params.id,params.refresh===true),limit);answer=params.summary===true?{id:report.id,metric:report.metric,comparison:report.comparison,groups:report.groups,notes:report.notes}:report;
       }
       else if(codexRestore.active&&['account-switch','install-update','task-queue','quota-activation'].includes(operation)&&params.action!=='status')throw Error('请先完成或取消 Codex 恢复');
+      else if(codexModelRefresh&&['account-switch','codex-backups','task-queue','quota-activation','shutdown'].includes(operation)&&!['list','status'].includes(params.action))throw Error('正在刷新 Codex 模型列表');
       else if(operation==='account-switch'){if(queueAccountAuto.state().busy&&params.action!=='status')throw Error('自动切换正在进行，请稍后重试');if(params.action==='preflight')answer={blockers:switchBlockers()};else{const result=await accountSwitcher.command(params);if(params.action==='switch'){passiveQuota.invalidate();quota.invalidate();queueAccountAuto.retarget(params.id);}answer=accountQuotaViews(result,observedAccountQuota(quota.state())).login;}}
       else if((accountTransition||queueAccountAuto.state().busy)&&['cloud-sync','quota-activation','task-queue','quota-refresh','quota-credit-baseline'].includes(operation)&&!(operation==='task-queue'&&(params.enabled===false&&['monitoring','continuation','enable','account-switch'].includes(params.action)||['stop','disable-all'].includes(params.action))))throw Error('账号切换正在进行，请稍后重试');
       else if(operation==='codex-backups'){if(accountTransition||queueAccountAuto.state().busy)throw Error('请等待账号切换完成');if(powerProtection.busy&&params.action!=='list')throw Error('正在备份，请稍后重试');if(params.action==='capture'){if(codexRestore.active)throw Error('请先完成或取消恢复');const result=await powerProtection.tick();if(result?.errors?.length)throw Error(result.errors[0].error||'备份失败');answer=codexRestore.list();}else answer=await codexRestore.command(params);}
@@ -517,7 +531,8 @@ export async function startDaemon() {
         pricingMode=answer.mode;
       }
       else if(operation==='refresh-model-prices')answer=await refreshPrices();
-      else if(operation==='refresh-codex-models')answer=await refreshCodexModels();
+      else if(operation==='check-codex-models')answer=await checkModels();
+      else if(operation==='refresh-codex-models')answer=await refreshCodexModels(params);
       else if(operation==='scan'){await store.scanLocal();answer=state();}
       else if(operation==='statistics'){
         if(!Object.hasOwn(store.data.threads,params.id))throw new Error('未找到所选聊天');

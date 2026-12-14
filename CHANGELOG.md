@@ -1,3 +1,9 @@
+## 0.28.20
+
+- Keep Windows and macOS Stop and context reminder commands stable across upgrades. Review the new CLI commands once during migration. Codex still reviews changed definitions.
+- Notify during tool use only at 85%, 90%, 95% and 98% of the loaded compaction threshold. Keep prompt submission and post-compaction guidance.
+- Add the Codex Speed summary preference for compatible local hooks and model list refresh controls.
+
 ## 0.28.15
 
 - Remove the saved sign-in count limit and show newly saved accounts in the sidebar with quick switching while they await their first quota reading.

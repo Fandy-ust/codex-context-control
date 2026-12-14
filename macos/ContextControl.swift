@@ -141,7 +141,24 @@ struct ServiceSettings: Decodable {let node:String}
     }
     deinit{for observer in languageObservers{NotificationCenter.default.removeObserver(observer)}}
     func setLanguage(_ value:LanguageChoice){do{try Localization.setChoice(value)}catch{notice=L("无法保存语言设置：{0}",error.localizedDescription)}}
+    @Published var showSpeedSummary=true
+    func setSpeedSummary(_ enabled:Bool){
+        let url=home.appendingPathComponent("ui-settings.json")
+        do{
+            try FileManager.default.createDirectory(at:home,withIntermediateDirectories:true)
+            var settings:[String:Any]=[:]
+            if FileManager.default.fileExists(atPath:url.path){
+                settings=try JSONSerialization.jsonObject(with:Data(contentsOf:url)) as? [String:Any] ?? [:]
+            }
+            settings["showSpeedSummary"]=enabled
+            try JSONSerialization.data(withJSONObject:settings,options:[.sortedKeys]).write(to:url,options:.atomic)
+            showSpeedSummary=enabled
+        }catch{notice=error.localizedDescription}
+    }
     func loadGlobalShortcutSettings(){
+        if let data=try? Data(contentsOf:home.appendingPathComponent("ui-settings.json")),let settings=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any]{
+            showSpeedSummary=settings["showSpeedSummary"] as? Bool ?? true
+        }
         let url=home.appendingPathComponent("ui-settings.json")
         guard let data=try? Data(contentsOf:url),let root=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],let saved=root["shortcut"] as? [String:Any] else{return}
         globalShortcut=saved["accelerator"] as? String ?? "Control+Shift+M"
@@ -170,6 +187,10 @@ struct ServiceSettings: Decodable {let node:String}
     }
     @Published var queueModels:[QueueModel]=[]
     @Published var queueTaskEditID:String?
+    @Published var missingModels:[String]=[]
+    @Published var refreshingModels=false
+    private var nextModelCheck=Date.distantPast
+    private var modelCheckRunning=false
     let quotaResetNotifier=QuotaResetNotifier()
     let creditsNotifier=QuotaResetNotifier(key:"credits-notification-delivered")
     @Published var quotaActivation:QuotaActivationState?
@@ -232,7 +253,7 @@ struct ServiceSettings: Decodable {let node:String}
         let connection=try JSONDecoder().decode(Connection.self,from:Data(contentsOf:home.appendingPathComponent("connection.json")))
         var request=URLRequest(url:URL(string:"http://127.0.0.1:\(connection.port)\(route)")!)
         request.setValue("Bearer \(connection.token)",forHTTPHeaderField:"Authorization")
-        request.timeoutInterval=route==ControlAPI.quotaAnalytics ? 60:30
+        request.timeoutInterval=[ControlAPI.quotaAnalytics,ControlAPI.refreshCodexModels].contains(route) ? 60:30
         if let body {request.httpMethod="POST";request.setValue("application/json",forHTTPHeaderField:"Content-Type");request.httpBody=try JSONSerialization.data(withJSONObject:body)}
         let (data,response)=try await URLSession.shared.data(for:request)
         guard (response as? HTTPURLResponse)?.statusCode==200 else {
@@ -911,6 +932,14 @@ struct ContentView: View {
             }
         }
         .frame(minWidth:960,minHeight:670)
+        .overlay(alignment:.bottomTrailing){
+            if let first=model.missingModels.first {
+                Button{Task{await model.confirmModelRefresh()}} label:{
+                    Label(L("发现新模型")+" · "+first,systemImage:"arrow.clockwise").lineLimit(1)
+                }.buttonStyle(.borderedProminent).clipShape(Capsule()).disabled(model.refreshingModels)
+                    .help(model.missingModels.joined(separator:", ")).padding(20)
+            }
+        }
         .background(PanelStyle.background)
         .preferredColorScheme(.dark).tint(PanelStyle.blue).environment(\.locale,Localization.locale)
         .onChange(of:model.selectedID){_,_ in model.showQuotaAnalytics=false;model.fill();Task{await model.refresh()}}
@@ -932,5 +961,69 @@ struct ContentView: View {
     }
     private func budgetValue(_ title:String,value:Double,color:Color,thumb:BudgetThumb)->some View {
         Button{selectedThumb=thumb}label:{HStack(spacing:8){Text(title).foregroundStyle(.secondary);Text("\(Int(value))K").foregroundStyle(color).monospacedDigit()}.font(.callout)}.buttonStyle(.plain).accessibilityLabel(L("选择{0}滑块，{1}K",title,Int(value)))
+    }
+}
+
+extension Controller {
+    private struct CatalogNotice:Decodable {let missing:[String]}
+    private struct RefreshResult:Decodable {let ids:[String]?;let count:Int?;let restart:String;let token:String?}
+
+    private func firstNotice(_ key:String)->Bool {
+        let defaults=UserDefaults.standard
+        let seen=Set(defaults.stringArray(forKey:key) ?? [])
+        guard !Set(missingModels).isSubset(of:seen) else{return false}
+        defaults.set(Array(seen.union(missingModels)),forKey:key)
+        return true
+    }
+    func observeModels(visible:Bool){
+        guard serviceAvailable,!refreshingModels,!modelCheckRunning else{return}
+        if Date()>=nextModelCheck {
+            modelCheckRunning=true
+            Task {
+                defer {modelCheckRunning=false}
+                do {
+                    let data=try await api(ControlAPI.checkCodexModels,body:[:])
+                    guard !refreshingModels else{return}
+                    missingModels=try JSONDecoder().decode(CatalogNotice.self,from:data).missing
+                    nextModelCheck=Date().addingTimeInterval(600)
+                    if firstNotice("model-system-seen"){
+                        quotaResetNotifier.post(title:L("发现新模型"),body:missingModels.joined(separator:", "),models:true)
+                    }
+                }catch{nextModelCheck=Date().addingTimeInterval(300)}
+            }
+        }else if visible && firstNotice("model-prompt-seen"){
+            Task{await confirmModelRefresh()}
+        }
+    }
+    private func modelAlert(_ title:String,_ detail:String,_ action:String?=nil)->Bool {
+        let alert=NSAlert()
+        alert.messageText=title
+        alert.informativeText=detail
+        alert.addButton(withTitle:L(action == nil ? "好":"稍后"))
+        if let action {alert.addButton(withTitle:L(action))}
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+    func confirmModelRefresh() async {
+        guard !refreshingModels else{return}
+        refreshingModels=true
+        defer{refreshingModels=false}
+        _=firstNotice("model-prompt-seen")
+        let names=missingModels.isEmpty ? "":missingModels.joined(separator:", ")+"\n\n"
+        guard modelAlert(L("刷新 Codex 模型列表？"),names+L("可用模型取决于当前账号。刷新后可能需要重启 Codex。空闲时将自动重启，有任务时会再次询问。"),"刷新列表") else{return}
+        do {
+            let data=try await api(ControlAPI.refreshCodexModels,body:["confirmed":true])
+            var result=try JSONDecoder().decode(RefreshResult.self,from:data)
+            let count=result.count ?? 0
+            missingModels.removeAll{result.ids?.contains($0)==true}
+            if result.restart=="busy",let token=result.token {
+                guard modelAlert(L("列表已刷新，Codex 仍有任务运行"),L("建议完成后手动重启。强制暂停将中断当前任务并暂停已启用的队列监视，之后需要手动继续。"),"强制暂停并重启") else{return}
+                let second=try await api(ControlAPI.refreshCodexModels,body:["confirmed":true,"token":token])
+                result=try JSONDecoder().decode(RefreshResult.self,from:second)
+            }
+            let status=L(result.restart=="restarted" ? "已请求重启 Codex":"请在任务结束后手动重启 Codex")
+            let unavailable=missingModels.isEmpty ? "":"\n"+L("当前账号暂未返回 {0}",missingModels.joined(separator:", "))
+            _=modelAlert(L("已刷新 {0} 个 Codex 模型",count),status+unavailable)
+            await refresh()
+        }catch{_=modelAlert(L("刷新 Codex 模型列表"),error.localizedDescription)}
     }
 }

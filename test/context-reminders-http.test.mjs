@@ -27,7 +27,7 @@ test('settings API and actual command hook deliver state over IPC without starti
     assert.equal((await post({enabled:'true'})).status,400);
     const started=await post({enabled:true});assert.equal(started.status,200);assert.equal(started.data.phase,'awaiting_hook');
     const externalCalls=[];let allowPolicy=false;peer=await connect((op,p)=>{externalCalls.push(op);if(allowPolicy&&op==='setPolicy')return {ok:true};throw Error('Unexpected runtime mutation '+op);});await peer.call('registerBridge',{pid:process.pid,contextOperationsVersion:1});
-    await peer.call('updateThread',{id:'chat',model:'context-fixture',turnId:'turn',status:'active',usageFresh:true,lastUsage:{totalTokens:123000},usageObservedAt:Date.now(),observedWindow:400000,expectedWindow:400000});
+    await peer.call('updateThread',{id:'chat',model:'context-fixture',turnId:'turn',status:'active',usageFresh:true,loadedCompactionThreshold:140000,lastUsage:{totalTokens:123000},usageObservedAt:Date.now(),observedWindow:400000,expectedWindow:400000});
     const runHook=event=>new Promise((resolve,reject)=>{
       const child=spawn(process.execPath,[fileURLToPath(new URL('../src/context-reminder-hook.mjs',import.meta.url)),home],{windowsHide:true,stdio:['pipe','pipe','pipe']});let out='',err='';
       child.stdout.on('data',value=>out+=value);child.stderr.on('data',value=>err+=value);child.once('error',reject);child.once('exit',code=>{try{assert.equal(code,0,err);resolve(JSON.parse(out));}catch(e){reject(e);}});child.stdin.end(JSON.stringify(event));
@@ -73,12 +73,14 @@ test('settings API and actual command hook deliver state over IPC without starti
     await post({action:'configure',config:{...defaults,frequency:{minIntervalSeconds:0,intervalSeconds:0,toolCalls:100,growthTokens:20000,maxIntervalSeconds:120}}});
     const setUsage=async(totalTokens)=>peer.call('updateThread',{id:'chat',model:'context-fixture',turnId:'notice-turn',status:'active',usageFresh:true,lastUsage:{totalTokens},usageObservedAt:Date.now(),observedWindow:400000,expectedWindow:400000});
     const tool=id=>runHook({...event,turn_id:'notice-turn',tool_use_id:id});
-    await setUsage(100000);await tool('first');
-    await setUsage(119999);assert.deepEqual(await tool('below-threshold'),{});
-    await setUsage(120000);assert.doesNotMatch((await tool('at-threshold')).hookSpecificOutput.additionalContext,/Context Planner/);
+    await setUsage(100000);assert.deepEqual(await tool('first'),{});
+    await setUsage(118999);assert.deepEqual(await tool('below-threshold'),{});
+    await setUsage(119000);assert.match((await tool('85')).hookSpecificOutput.additionalContext,/Reached 85%/);
+    await setUsage(120000);assert.deepEqual(await tool('growth'),{});
+    await setUsage(126000);assert.doesNotMatch((await tool('at-threshold')).hookSpecificOutput.additionalContext,/Context Planner/);
     assert.equal((await state()).contextReminders.hasOperationNotifications,true);
     assert.deepEqual((await take()).map(({kind,used,includePrompt})=>({kind,used,includePrompt})),[
-      {kind:'reminder',used:100000,includePrompt:true},{kind:'reminder',used:120000,includePrompt:false}]);
+      {kind:'reminder',used:119000,includePrompt:true},{kind:'reminder',used:126000,includePrompt:false}]);
     assert.deepEqual(await take(),[],'desktop polling cannot replay notifications');
 
     const call=async(route,body)=>{const r=await fetch(base+route,{method:'POST',headers,body:JSON.stringify(body)});return {status:r.status,data:await r.json()};};
@@ -99,7 +101,7 @@ test('settings API and actual command hook deliver state over IPC without starti
     assert.equal(notices[0].window,475000);assert.equal(notices[1].waiting,true);
     const log=(await post({action:'log',id:'chat'})).data.events;
     assert.deepEqual(log.slice(0,3).map(({kind})=>kind),['compact','expand','reminder']);
-    assert.equal(log[0].state,'waiting_for_idle');assert.equal(log[2].growth,20000);
+    assert.equal(log[0].state,'waiting_for_idle');assert.equal(log[2].milestone,90);
     assert.ok((await post({action:'log',id:'other'})).data.events.every(e=>e.chatId==='other'));
     assert.ok(!JSON.stringify(log).includes('SECRET'));
     await post({action:'set-operation-notifications',enabled:false});

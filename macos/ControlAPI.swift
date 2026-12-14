@@ -17,6 +17,7 @@ enum ControlAPI {
     static let contextExtension = "/context-extension"
     static let scan = "/scan"
     static let refreshModelPrices = "/models/prices/refresh"
+    static let checkCodexModels = "/models/codex/check"
     static let refreshCodexModels = "/models/codex/refresh"
     static let costPricing = "/models/prices/mode"
     static let quotaRefresh = "/quota"
@@ -50,6 +51,7 @@ enum ControlAPI {
         "extension": "/context-extension",
         "scan": "/scan",
         "refresh-model-prices": "/models/prices/refresh",
+        "check-codex-models": "/models/codex/check",
         "refresh-codex-models": "/models/codex/refresh",
         "cost-pricing": "/models/prices/mode",
         "quota-refresh": "/quota",

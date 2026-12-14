@@ -11,8 +11,20 @@ export function editOwnedHooks({file,home,command,previousCommand=command,remove
   const next={...doc.hooks};
   for(const event of events){
     const groups=next[event]??[];if(!Array.isArray(groups))throw Error(event+' hooks 配置无效');
-    const kept=groups.flatMap(group=>{if(!group?.hooks?.some(h=>h.type==='command'&&commands.has(h.command)))return [group];const hooks=group.hooks.filter(h=>h.type!=='command'||!commands.has(h.command));return hooks.length?[{...group,hooks}]:[];});
-    if(!remove)kept.push({hooks:[{type:'command',command,timeout,statusMessage}]});
+    const owned=h=>h.type==='command'&&commands.has(h.command);
+    const replacement={type:'command',command,timeout,statusMessage};
+    let inserted=false;
+    const kept=groups.flatMap(group=>{
+      if(!group?.hooks?.some(owned))return [group];
+      const hooks=group.hooks.flatMap(h=>{
+        if(!owned(h))return [h];
+        if(remove||inserted)return [];
+        inserted=true;
+        return [replacement];
+      });
+      return hooks.length?[{...group,hooks}]:[];
+    });
+    if(!remove&&!inserted)kept.push({hooks:[replacement]});
     if(kept.length||Object.hasOwn(next,event))next[event]=kept;
   }
   doc.hooks=next;

@@ -1,26 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {fileURLToPath} from 'node:url';
-import {root,codexHome,readJSON,atomicJSON,settings} from './paths.mjs';
+import {installedHookCommand,queueCLIPath} from './cli-launcher.mjs';
+import {root,codexHome,readJSON,atomicJSON} from './paths.mjs';
 import {editOwnedHooks} from './hooks.mjs';
 import {contextSnapshot} from './core/context-snapshot.mjs';
-import {queueCLIPath} from './cli-launcher.mjs';
+
 import {normalizeReminderConfig,renderReminderText,CONTEXT_REMINDER_FIELDS,contextRemindersEnabledFor} from './core/context-reminder-config.mjs';
 import {CONTEXT_ADJUSTMENT_GUIDANCE} from './core/context-adjustment-guidance.mjs';
 import {CONTEXT_REMINDER_STATUS,reminderDigest} from './context-hook-receipt.mjs';
 
 export const CONTEXT_REMINDER_EVENTS=['UserPromptSubmit','PostToolUse','PostCompact'];
-const quote=(value,platform)=>{
-  if(/[\r\n\0]/.test(value))throw Error('Invalid hook command path');
-  if(platform==='win32')return "'"+value.replaceAll("'","''")+"'";
-  return "'"+value.replaceAll("'","'\\''")+"'";
-};
-export function contextReminderCommand({home=root,node=settings().node||process.execPath,codeRoot=fileURLToPath(new URL('../',import.meta.url)),platform=process.platform}={}){
-  const command=[node,path.join(codeRoot,'src/context-reminder-hook.mjs'),home].map(value=>quote(value,platform)).join(' ');
-  // Codex uses PowerShell for Windows command hooks. A quoted executable
-  // without the call operator is a string expression, not a command.
-  return platform==='win32'?'& '+command:command;
+export function contextReminderCommand({home=root,platform=process.platform}={}){
+  return installedHookCommand(home,'reminder-hook',platform);
 }
 
 // Hooks return text only. Runtime protection is authorized separately.
@@ -157,9 +149,6 @@ export function createContextReminders({home=root,codex=codexHome,command=()=>co
     const previous=read();
     if(expectedRevision!=null&&expectedRevision!==(previous.revision??0))throw Object.assign(Error('Reminder settings changed; reload before saving.'),{code:'REVISION_CONFLICT'});
     const config=normalizeReminderConfig(input);atomicJSON(file,{...previous,config,revision:(previous.revision??0)+1,updatedAt:now()});
-    // Apply edits on the next new event without forgetting that a compaction
-    // invalidated an earlier usage measurement.
-    for(const chat of chats.values())chat.forceReminder=true;
     return status();
   }
   function preview(input,thread){
@@ -195,34 +184,29 @@ export function createContextReminders({home=root,codex=codexHome,command=()=>co
     const time=now();lastHookAt=time;
     const last=chats.get(thread.id),previous=last?.turnId===thread.turnId?last:null;
     const invalidatedAt=kind==='PostCompact'?time:last?.invalidatedAt??0;
-    const config=normalizeReminderConfig(saved.config),frequency=config.frequency;
+    const config=normalizeReminderConfig(saved.config);
     const task=thread.automaticTask;
     const continuation=task?.scheduleId&&(task.status==='starting'&&task.submitted===true||task.status==='running'&&task.turnId===thread.turnId);
     const includePrompt=!last||kind==='PostCompact'||kind==='UserPromptSubmit'&&!continuation&&previous?.promptTurnId!==thread.turnId;
-    const rendered=notice(config,thread,time,kind==='PostCompact',invalidatedAt,includePrompt),{used,pressure,budget}=rendered;
+    const rendered=notice(config,thread,time,kind==='PostCompact',invalidatedAt,includePrompt),{used}=rendered;
     if(previous&&event.tool_use_id&&previous.seen.includes(event.tool_use_id))return {};
     const floor=last?.cycle===rendered.cycle?last.milestone??0:0;
-    const milestone=[90,85,75].find(mark=>mark<=rendered.percent&&mark>floor)??null;
-    const calls=(previous?.calls??0)+1;
-    const changed=previous?.budget!==budget||previous?.pressure!==pressure;
-    const elapsed=time-(previous?.sentAt??0),growth=Number.isSafeInteger(used)&&Number.isSafeInteger(previous?.used)?used-previous.used:0;
-    const trigger=milestone?'milestone':kind!=='PostToolUse'?kind:!previous?'first':previous.forceReminder?'settings':
-      elapsed>=frequency.minIntervalSeconds*1000&&changed?'state':
-      elapsed>=frequency.intervalSeconds*1000&&frequency.growthTokens>0&&growth>=frequency.growthTokens?'growth':
-      elapsed>=frequency.intervalSeconds*1000&&calls>=frequency.toolCalls?'calls':
-      elapsed>=frequency.maxIntervalSeconds*1000?'interval':null;
+    const milestone=[98,95,90,85].find(mark=>mark<=rendered.percent&&mark>floor)??null;
+    // Tool completions only report a newly reached level. Keep submission and compaction hooks independent.
+    if(kind==='PostToolUse'&&!milestone)return {};
+    const trigger=milestone?'milestone':kind;
     const seen=[...(previous?.seen??[]),...(event.tool_use_id?[event.tool_use_id]:[])].slice(-64);
-    if(!trigger){chats.set(thread.id,{...previous,calls,seen});return {};}
     if(chats.size>=128&&!chats.has(thread.id))chats.delete(chats.keys().next().value);
-    chats.set(thread.id,{turnId:thread.turnId,calls:0,seen,sentAt:time,used,budget,pressure,invalidatedAt,cycle:rendered.cycle,milestone:milestone??floor,promptTurnId:includePrompt?thread.turnId:previous?.promptTurnId});
+    chats.set(thread.id,{turnId:thread.turnId,seen,invalidatedAt,cycle:rendered.cycle,milestone:milestone??floor,promptTurnId:includePrompt?thread.turnId:previous?.promptTurnId});
     lastReminderAt=time;reminderCount++;
-    const nextStep=milestone===90?'Finish if you can. Otherwise save a short checkpoint now. Keep the next request small. At a safe boundary, use Context Manager to preflight the smallest useful expansion if the remaining work needs this history.':
-      milestone===85?'Make the next step small. Keep evidence in files and plan a safe checkpoint.':
-      milestone===75?'Limit upcoming tool output and leave room to verify the result.':
+    const nextStep=milestone===98?'Automatic compaction is imminent. Avoid large calls. Finish now if possible, otherwise preserve essential progress immediately. Do not duplicate pending requests.':
+      milestone===95?'Very little room remains. Save a concise checkpoint now. Verify any pending change before relying on it. Finish or request idle compaction if older details are recoverable.':
+      milestone===90?'Decide now before another large call. Finish if possible, preflight a minimal expansion if essential history must be retained, or checkpoint and request idle compaction if it can be recovered.':
+      milestone===85?'Automatic compaction is approaching. Estimate remaining work and reserve. Decide whether to finish, expand or compact at a safe checkpoint.':
       'Recheck the remaining work, keep tool output focused, and preserve evidence needed to finish.';
     const nudge=milestone?`Reached ${milestone}% of the loaded automatic compaction threshold (${rendered.percent}% observed). ${nextStep}`:nextStep;
     const text=rendered.statusText+'\n\nNext step: '+nudge+(rendered.planner==null?'':'\n\n'+rendered.planner);
-    const auditEvent={kind:'reminder',used,includePrompt,trigger,...(milestone?{milestone,percent:rendered.percent}:{}),...(trigger==='growth'?{growth}:{})};
+    const auditEvent={kind:'reminder',used,includePrompt,trigger,...(milestone?{milestone,percent:rendered.percent}:{})};
     logEvent(thread.id,{...auditEvent,delivery:'returned',turnId:thread.turnId,hookEvent:kind,digest:reminderDigest(text),
       ...(includePrompt?{planner:rendered.planner.slice(0,16000),plannerTruncated:rendered.planner.length>16000}:{} )});
     queueNotification(saved,auditEvent);

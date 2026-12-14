@@ -21,6 +21,8 @@ try{
     const {runQueueCLI,createControlClient}=await import('./queue-cli.mjs');const data=await runQueueCLI(args,{client:createControlClient({home:root,ensure:ensureDaemon})});process.stdout.write(JSON.stringify({schemaVersion:1,ok:true,data})+'\n');
   }else if(command==='--version'||command==='version'){process.stdout.write(productVersion+'\n');
   }else if(command==='--help'||command==='help'){const {managerHelp}=await import('./manager-cli.mjs');process.stdout.write(JSON.stringify({schemaVersion:1,ok:true,data:managerHelp})+'\n');
+  }else if(command==='reminder-hook'){
+    await import('./context-reminder-hook.mjs');
   }else if(command==='hook'){
     let text='';for await(const chunk of process.stdin){text+=chunk;if(text.length>65536)throw new Error('input limit');}
     const event=JSON.parse(text);if(event.hook_event_name!=='Stop'){process.stdout.write('{}\n');}

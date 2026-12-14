@@ -4,6 +4,12 @@ const marker='Context Manager queue CLI';
 const shQuote=s=>"'"+s.replaceAll("'","'\\''")+"'";
 const cmdPath=s=>{if(/["\r\n]/.test(s))throw Error('Invalid CLI launcher path');return s.replaceAll('%','%%');};
 export function queueCLIPath(home,platform=process.platform){return path.join(home,'bin',platform==='win32'?'context-manager.cmd':'context-manager');}
+// Only the installer retargets the CLI. Hook definitions never embed the versioned runtime.
+export function installedHookCommand(home,action,platform=process.platform){
+ if(!['hook','reminder-hook'].includes(action)||/[\r\n\0]/.test(home))throw Error('Invalid hook command');
+ const file=queueCLIPath(home,platform);
+ return platform==='win32'?"& '"+file.replaceAll("'","''")+"' "+action:shQuote(file)+' '+action;
+}
 export function installQueueCLI({home,node,codeRoot,platform=process.platform}){
  const file=queueCLIPath(home,platform),script=path.join(codeRoot,'src/cli.mjs');
  const relative=value=>{const valuePath=path.relative(path.dirname(file),value);return path.isAbsolute(valuePath)?cmdPath(value):'%~dp0'+cmdPath(valuePath);};

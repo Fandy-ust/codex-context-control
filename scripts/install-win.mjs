@@ -1,6 +1,6 @@
 import {createCompensationManager} from '../src/compaction-compensation.mjs';
 import {createContextReminders,contextReminderCommand} from '../src/context-reminders.mjs';
-import {installQueueCLI,removeQueueCLI} from '../src/cli-launcher.mjs';
+import {installQueueCLI,removeQueueCLI,queueCLIPath} from '../src/cli-launcher.mjs';
 import fs from 'node:fs';
 import {cleanupWindowsInstallations} from '../src/platform/windows-cleanup.mjs';
 import path from 'node:path';
@@ -78,10 +78,12 @@ const beforeHooks=fs.existsSync(hooksFile)?fs.readFileSync(hooksFile):null;
 const beforeStartup=readJSON(path.join(root,'automatic-startup.json'));
 const upgrade=prepareUpgrade({home:root,version:pkg.version,previousVersion:previous.productVersion});
 createCompensationManager({home:root}).setEnabled(false);
-const installedApp=path.join(target,'ContextManager.exe'),hookCommand=`"${shim}" --hook`;
-let integrationWarning=null,retargetedLaunchers=[];
+const installedApp=path.join(target,'ContextManager.exe');
+const cliFile=queueCLIPath(root),beforeCLI=fs.existsSync(cliFile)?fs.readFileSync(cliFile):null;
+let integrationWarning=null,retargetedLaunchers=[],cliInstalled=false;
 try{
   await stopMenuBarEntry();
+  installQueueCLI({home:root,node,codeRoot:code});cliInstalled=true;
   atomicJSON(path.join(root,'settings.json'),inheritedSettings(previous,{version:1,productVersion:pkg.version,platform:'win32',arch:manifest.arch,realBinary:binary,desktopExecutable:installation?.executable||previous.desktopExecutable,node,codeRoot:code,installedApp,installBase:base,shim,hookCommand:previous.hookCommand||null,uninstalled:false,pendingUninstall:false}));
   // Enable by default; preserve a choice explicitly saved in Settings.
   const integrationPreference=readJSON(path.join(root,'integration.json'),{});
@@ -107,6 +109,10 @@ try{
   completeUpgrade({home:root,...upgrade});
 }catch(error){
   restoreWindowsLaunchers(retargetedLaunchers);
+  if(cliInstalled){
+    if(beforeCLI)fs.writeFileSync(cliFile,beforeCLI);
+    else removeQueueCLI(root);
+  }
   atomicJSON(path.join(root,'settings.json'),previous);
   if(beforeHooks)fs.writeFileSync(hooksFile,beforeHooks);else fs.rmSync(hooksFile,{force:true});
   if(oldLauncher)atomicJSON(path.join(bin,'launcher.json'),oldLauncher);
@@ -114,8 +120,8 @@ try{
   if(newlyInstalled)try{removeInstallationTree(base,target);}catch{}
   throw error;
 }
-installQueueCLI({home:root,node,codeRoot:code});
-createContextReminders({command:()=>contextReminderCommand({home:root,node,codeRoot:code})}).reconcile();
+
+createContextReminders({command:()=>contextReminderCommand({home:root})}).reconcile();
 if(!args.includes('--no-shortcut')){
   powershell('$s=New-Object -ComObject WScript.Shell;$folder=Join-Path ([Environment]::GetFolderPath("Programs")) "Context Manager";[void][IO.Directory]::CreateDirectory($folder);$l=$s.CreateShortcut((Join-Path $folder "Context Manager.lnk"));$l.TargetPath=$env:CONTEXT_CONTROL_UI_EXE;$l.WorkingDirectory=[IO.Path]::GetDirectoryName($env:CONTEXT_CONTROL_UI_EXE);$l.Save();$key="HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CodexContextControl";[void](New-Item -Path $key -Force);$values=@{DisplayName="Context Manager";DisplayVersion=$env:CONTEXT_CONTROL_INSTALL_VERSION;Publisher="Fandy-ust";InstallLocation=$env:CONTEXT_CONTROL_INSTALL_BASE;UninstallString=$env:CONTEXT_CONTROL_UNINSTALL;NoModify=1;NoRepair=1};foreach($name in $values.Keys){Set-ItemProperty -LiteralPath $key -Name $name -Value $values[$name]}',{CONTEXT_CONTROL_UI_EXE:installedApp,CONTEXT_CONTROL_INSTALL_BASE:base,CONTEXT_CONTROL_INSTALL_VERSION:pkg.version,CONTEXT_CONTROL_UNINSTALL:`"${node}" "${path.join(code,'scripts/install-win.mjs')}" --uninstall`});
 }

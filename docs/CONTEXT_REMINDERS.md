@@ -16,7 +16,7 @@ proof of delivery: Settings distinguishes waiting for a hook from receiving one.
 
 **Context management debug notifications** is off by default. When enabled,
 the running desktop app can display a system notification for each emitted
-reminder (including token-growth updates), accepted CLI expansion request, or
+reminder (including threshold updates), accepted CLI expansion request, or
 accepted CLI compaction request. A request notification does not indicate the
 runtime has applied the budget or completed compaction. Status checks,
 preflight, saved-only budgets, replayed request IDs, and suppressed reminders
@@ -32,8 +32,8 @@ native bridge. User messages, tool output, and conversation contents are not
 logged. Turning
 system notifications off does not stop logging.
 
-Expand **Experiment parameters** under this feature to edit the English prompt,
-context status template and five frequency controls. Preview renders unsaved
+Expand **Experiment parameters** under this feature to edit the English prompt
+and context status template. Preview renders unsaved
 drafts against the selected chat's available observations without enabling hooks
 or sending anything to a model. Restore defaults changes the draft; press Save
 experiment parameters to persist. Saving is permitted while the feature is off,
@@ -51,15 +51,21 @@ The preview includes both the status box and the full English prompt. In live
 use the full prompt is sent at the first eligible hook after enabling, on
 manual submission and after compaction. Later tool updates and Context Manager
 scheduled handoffs add a short next-step suggestion to the status. Enabling during work can therefore deliver
-the full prompt on the next supported tool completion without starting a turn. A manual
+the full prompt at the next milestone without starting a turn. A manual
 submission is the start boundary; the hook does not infer task changes from text.
 Use Restore defaults and Save to adopt the new defaults over a saved custom configuration.
 
 The command hook reads the opt-in preference on every invocation. Disabling
 removes only this feature's handlers and makes hooks held by existing sessions
 return empty JSON. External hooks and the existing Stop hook are preserved.
-Upgrades retarget opted-in hooks to the installed code; changed hooks need the
-normal Codex trust review again. Without opt-in, startup installs no reminder
+Starting with 0.28.20, both platforms register the installed Context Manager
+CLI with fixed arguments `hook` (Stop) and `reminder-hook` (context reminders).
+Review the new commands once when migrating. Routine upgrades update the
+launcher target in the user installation directory and preserve the registered
+commands and their positions. Trusting the launcher also trusts future updates
+installed there. Keep that directory private and use trusted update sources.
+A moved installation or edited hook definition can require a new review.
+The installer never writes Codex trust records. Without opt-in, startup installs no reminder
 hooks. Uninstall removes them on both platforms.
 
 Each hook makes one bounded local IPC request to the already-running controller.
@@ -70,15 +76,12 @@ oversized input and errors return `{}`; there is a 1.5-second process deadline
 and a 700 ms IPC timeout. This is a synchronous informational hook, so a small
 local process/IPC overhead remains even when no reminder is emitted.
 
-Within a chat/turn, parallel tool completions are coalesced. A reminder is emitted
-at the first supported event, prompt submission, and after compaction. Subsequent
-tool completions emit after a pressure/budget change (at least 5 seconds apart),
-or after 30 seconds and 6 calls / 20K observed growth, or after 2 minutes. These
-are initial experimental defaults, not a claim of optimal model performance.
+Prompt submission and post-compaction reminders remain independent.
+Elapsed time, call count, token growth and settings changes no longer trigger
+tool reminders. Older frequency fields are retained for compatibility.
 The controller retains at most 128 chat entries and 64 recent tool IDs per chat.
-A fresh observation on an eligible hook can trigger a reminder at 75%, 85% or 90%
-of the loaded automatic compaction threshold. The milestones override regular
-spacing and rearm after compaction or a loaded budget change. If usage jumps
+A fresh observation on an eligible hook can trigger a reminder at 85%, 90%, 95% or 98%
+of the loaded automatic compaction threshold. Tool completions only notify at these levels. They rearm after compaction or a loaded budget change. If usage jumps
 past several thresholds, only the highest crossed milestone is sent.
 
 At 95%, the bridge can interrupt an opted-in manual turn when it has observed

@@ -1,3 +1,4 @@
+import {listPickerModels} from './picker-models.mjs';
 import {createQuotaObserver} from './passive-quota.mjs';
 import readline from 'node:readline';
 import {taskCommand} from './core/task-command.mjs';
@@ -21,6 +22,11 @@ const resumeFields=['model','modelProvider','cwd','approvalPolicy','approvalsRev
 const stickyFields=['model','effort','summary','serviceTier','cwd','sandboxPolicy','approvalPolicy','approvalsReviewer','collaborationMode','disabledPluginIds','environments','permissions','runtimeWorkspaceRoots'];
 const pick=(value,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(value,k)).map(k=>[k,value[k]]));
 const key=id=>JSON.stringify(id);
+// Codex reports systemError on a loaded, inactive thread until the next turn.
+// Keep the failure on the turn and preserve the native status sent to the client.
+function activityStatus(status) {
+  return status?.type === 'systemError' ? 'idle' : status?.type;
+}
 let inputEncoder;
 function incomingTokens(input=[]){if(!Array.isArray(input)||input.some(item=>!item||typeof item!=='object'||typeof item.type!=='string'||(item.type==='text'&&typeof item.text!=='string')))return null;inputEncoder??=new Tiktoken(ranks);return input.reduce((n,item)=>n+(item.type==='text'?inputEncoder.encode(item.text??'').length:16000),0);}
 
@@ -248,7 +254,7 @@ export class Bridge {
           // config. Retain the last applied compensation until reload/readback.
           const record=this.record(t.id);if(record.model&&m.result.model&&record.model!==m.result.model){record.compensation=null;record.compensationKey=null;record.appliedBudget=null;record.appliedRevision=null;record.loadedLogicalPolicy=null;record.compensationHistoryPending=false;record.usageFresh=false;}const oldConfig=record.seed.config;record.seed={...record.seed,...pending.seed,config:pending.fork?.wasLoaded?oldConfig:{...oldConfig,...pending.seed.config}};
           Object.assign(record,pick(t,['name','cwd','model','ephemeral','canAcceptDirectInput','threadSource']));
-          record.model=m.result.model||record.model;record.status=t.status?.type||'idle';record.snapshot=m.result;const activeTurn=t.turns?.findLast(turn=>['inProgress','in_progress'].includes(turn.status));if(activeTurn)record.turnId=activeTurn.id;
+          record.model=m.result.model||record.model;record.status=activityStatus(t.status)||'idle';record.snapshot=m.result;const activeTurn=t.turns?.findLast(turn=>['inProgress','in_progress'].includes(turn.status));if(activeTurn)record.turnId=activeTurn.id;
           if(pending.method==='thread/start'&&pending.fork?.newChatPolicy&&!t.ephemeral&&t.canAcceptDirectInput!==false&&!t.forkedFromId){const policy=pending.fork.newChatPolicy;Object.assign(record,{initialTurnWithoutHistory:!record.turnId&&!record.lastUsage&&!record.inheritedUsage&&!(t.turns?.length),newChatPolicy:policy,policy,policyVersion:policy.revision,appliedRevision:policy.revision,revision:policy.revision,configuredWindow:policy.window,expectedWindow:Math.floor(policy.window*(policy.effectivePercent??(this.contextCeiling?90:95))/100),freshUsage:false,usageFresh:false,phase:'awaiting_runtime_confirmation',message:'已沿用新对话默认设置，等待首次窗口读回。'});}
           if(pending.fork?.newChatBudgetPending&&!t.ephemeral&&t.canAcceptDirectInput!==false&&!t.forkedFromId)record.newChatBudgetPending=pending.fork.newChatBudgetPending;
           if(pending.method!=='thread/start')record.initialTurnWithoutHistory=false;
@@ -316,7 +322,7 @@ export class Bridge {
           if(record.expectedWindow!=null&&record.policy&&record.revision===record.policy.revision){record.phase=record.observedWindow===record.expectedWindow?'confirmed':'mismatch';record.message=record.phase==='confirmed'?(record.compensation?.status==='active'&&record.compensation.extraTokens>0?'运行时窗口已确认；目标容量以本 App 为准。':'下一轮窗口已读回确认。'):'实际窗口与目标不一致；请查看运行时或模型目录。';}
           this.notify(record);this.pressureRecovery.sample(record,p.turnId);
         }
-        if(m.method==='thread/status/changed'){record.status=p.status.type;this.notify(record);if(record.status==='idle')this.schedule(record);}
+        if(m.method==='thread/status/changed'){record.status=activityStatus(p.status);this.notify(record);if(record.status==='idle')this.schedule(record);}
         if(m.method==='turn/started'){record.lastStartedAt=timestampMs(p.turn?.startedAt)??Date.now();record.status='active';record.turnId=p.turn.id;if(record.compactionWait&&!record.compactionWait.turnId)record.compactionWait.turnId=p.turn.id;this.pressureRecovery.begin(record,p.turn.id,!!record.pressureDirectRequest);record.pressureDirectRequest=null;if(record.automaticTask?.status==='starting'&&!record.automaticTask.preparingContext){record.automaticTask.turnId=p.turn.id;record.automaticTask.status='running';}record.usageFresh=false;this.notify(record);}
         if(m.method==='error'&&record.compactionWait)record.compactionWait.reject(new Error(p.error?.message||'原生压缩失败'));
         if(m.method==='turn/completed'){record.completedTurns??=new Map();record.completedTurns.set(p.turn?.id,p.turn?.status);if(record.completedTurns.size>16)record.completedTurns.delete(record.completedTurns.keys().next().value);record.lastCompletedTurnId=p.turn?.id??null;record.lastTurnStatus=p.turn?.status??null;record.compensationTurnPending=false;record.lastCompletedAt=timestampMs(p.turn?.completedAt)??Date.now();if(record.compactionWait){p.turn?.error||['failed','interrupted'].includes(p.turn?.status)?record.compactionWait.reject(new Error(p.turn?.error?.message||'原生压缩未完成')):record.compactionWait.resolve();}if(record.automaticTask&&record.automaticTask.turnId===p.turn.id){record.automaticTask.status=p.turn.error||p.turn.status==='failed'?'error':p.turn.status==='interrupted'?'interrupted':'completed';record.automaticTask.error=p.turn.error?.message??null;record.automaticTask.errorConfirmed=true;record.automaticTask.errorCode=p.turn.error?.codexErrorInfo==='usageLimitExceeded'||p.turn.error?.code==='usageLimitExceeded'?'usageLimitExceeded':null;}record.status='idle';record.turnId=p.turn.id;this.notify(record);this.pressureRecovery.finish(record,p.turn);this.scheduleCompensatedCompaction(record);this.schedule(record);}
@@ -369,7 +375,7 @@ export class Bridge {
     const result=await this.rpc('thread/resume',{threadId:id,...(config?{config}:{})});
     if(result.thread?.id!==id)throw Error('后台加载返回了不同的聊天');
     const t=result.thread;if(t.ephemeral||t.canAcceptDirectInput===false||t.threadSource&&t.threadSource!=='user')throw Error('聊天不支持直接输入');
-    const r=this.record(id);Object.assign(r,pick(t,['name','cwd','model','ephemeral','canAcceptDirectInput','threadSource']));r.seed=pick(result,resumeFields);r.seed.cwd??=t.cwd;r.model=result.model??t.model;r.status=t.status?.type??'idle';r.snapshot=result;
+    const r=this.record(id);Object.assign(r,pick(t,['name','cwd','model','ephemeral','canAcceptDirectInput','threadSource']));r.seed=pick(result,resumeFields);r.seed.cwd??=t.cwd;r.model=result.model??t.model;r.status=activityStatus(t.status)??'idle';r.snapshot=result;
     const active=t.turns?.findLast(turn=>['inProgress','in_progress'].includes(turn.status));if(active)r.turnId=active.id;
     if(policy){Object.assign(r,{policy,policyVersion:policy.revision,appliedRevision:policy.revision,revision:policy.revision,configuredWindow:policy.window,phase:'awaiting_runtime_confirmation',modelInfo:resolved.model,expectedWindow:Math.floor(policy.window*(policy.effectivePercent??resolved.model?.effective_context_window_percent??95)/100)});}
     if(policy){r.seed.config=config;this.rememberAppliedBudget(r,policy,resolved.model);}
@@ -447,8 +453,11 @@ export class Bridge {
     catch(error){if(turnSubmitted&&!error.confirmed&&r.automaticTask.turnId&&r.status==='active')throw error;r.automaticTask.status='error';r.automaticTask.error=error.message;r.automaticTask.errorConfirmed=!turnSubmitted||error.confirmed===true;r.automaticTask.errorCode=error.errorCode??null;await this.notify(r);throw error;}
     finally{const queued=r.queue.splice(0);r.queueBytes=0;for(const line of queued)this.fromClient(line);}
   }
-  async interruptCurrentTurns(){
+  async interruptCurrentTurns(expectedTurns){
     const active=[...this.records.values()].filter(r=>['active','inProgress'].includes(r.status));
+    if(expectedTurns!=null&&expectedTurns!==JSON.stringify(active.map(r=>[r.id,r.turnId]).sort())){
+      return {targeted:0,failed:active.length};
+    }
     const targets=active.filter(r=>r.turnId).map(r=>({id:r.id,turnId:r.turnId}));
     const results=await Promise.allSettled(targets.map(async target=>{
       const current=this.records.get(target.id);
@@ -473,27 +482,8 @@ export class Bridge {
       }
     }).catch(()=>{});
   }
-  async listPickerModels(){
-    const models=new Map(),seen=new Set();
-    let cursor;
-    const deadline=Date.now()+15000;
-    for(let page=0;page<20;page++){
-      const time=deadline-Date.now();
-      if(time<=0)break;
-      const result=await this.rpc('model/list',{limit:100,includeHidden:false,...(cursor?{cursor}:{})},time);
-      if(!Array.isArray(result?.data))throw Error('Codex 返回的模型列表无效');
-      for(const model of result.data){
-        const id=model?.model||model?.id;
-        if(typeof id!=='string'||!id||model.hidden)continue;
-        const efforts=Array.isArray(model.supportedReasoningEfforts)?model.supportedReasoningEfforts:[];
-        models.set(id,{id,name:model.displayName||id,efforts:efforts.map(e=>e?.reasoningEffort).filter(e=>typeof e==='string'),defaultEffort:model.defaultReasoningEffort??null});
-      }
-      cursor=result.nextCursor;
-      if(!cursor)return [...models.values()];
-      if(typeof cursor!=='string'||seen.has(cursor))break;
-      seen.add(cursor);
-    }
-    throw Error('Codex 模型列表未完整加载，请重试');
+  listPickerModels(){
+    return listPickerModels(this.rpc.bind(this));
   }
   rpc(method,params,timeout=20000){
     const id=this.prefix+(++this.sequence);
@@ -606,7 +596,7 @@ export class Bridge {
         return false;
       }
       const before=await this.rpc('thread/resume',{threadId:record.id,excludeTurns:true});
-      if(before.thread.status?.type!=='idle'||before.thread.canAcceptDirectInput===false||before.thread.ephemeral)throw new Error('聊天状态已改变，请稍后重试');
+      if(activityStatus(before.thread.status)!=='idle'||record.status!=='idle'||before.thread.canAcceptDirectInput===false||before.thread.ephemeral)throw new Error('聊天状态已改变，请稍后重试');
       const resume={...pick(record.seed,resumeFields),threadId:record.id,excludeTurns:true,config:{...record.seed.config}};
       for(const k of ['model','modelProvider','cwd','approvalPolicy','approvalsReviewer','serviceTier','runtimeWorkspaceRoots'])if(Object.hasOwn(before,k))resume[k]=before[k];
       const mode={readOnly:'read-only',workspaceWrite:'workspace-write',dangerFullAccess:'danger-full-access'}[before.sandbox?.type];

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {installedHookCommand} from './cli-launcher.mjs';
 import path from 'node:path';
 import {root,codexHome,settings,readJSON,atomicJSON} from './paths.mjs';
 import {enableWindowsStartup,disableWindowsStartup} from './platform/windows-startup.mjs';
@@ -15,7 +16,7 @@ export async function setWindowsIntegration(enabled,{probe=probeWindowsLauncher,
   if(typeof enabled!=='boolean')throw Error('Invalid integration preference');
   const config=settings(),hooks=path.join(codexHome,'hooks.json'),recordFile=startupOptions.recordFile||path.join(root,'automatic-startup.json');
   const previousRecord=readJSON(recordFile),previousPreference=readJSON(preferenceFile(),{}),beforeHooks=fs.existsSync(hooks)?fs.readFileSync(hooks):null;
-  const command=config.shim?`"${config.shim}" --hook`:null;
+  const command=config.shim?installedHookCommand(root,'hook','win32'):null;
   if(enabled){
     if(config.uninstalled===true||!config.shim||!fs.existsSync(config.shim))throw Error('请先安装管理器，再手动启用接入。');
     integrationLog('integration.enable_requested',{shim:config.shim,binary:config.realBinary});

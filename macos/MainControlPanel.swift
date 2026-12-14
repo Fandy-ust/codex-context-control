@@ -108,6 +108,11 @@ struct MainControlPanelView:View {
             Text(L("语言")).font(.headline)
             Picker(L("语言"),selection:Binding(get:{model.languageSelection},set:{model.setLanguage($0)})){Text(L("自动（按时区）")).tag(LanguageChoice.auto);Text("中文").tag(LanguageChoice.zh);Text("English").tag(LanguageChoice.en)}.pickerStyle(.menu).accessibilityIdentifier("language-picker")
             Divider()
+            VStack(alignment:.leading,spacing:6){
+                Toggle(L("显示 Codex Speed 每轮统计"),isOn:Binding(get:{model.showSpeedSummary},set:{model.setSpeedSummary($0)})).toggleStyle(.switch).accessibilityIdentifier("speed-summary")
+                Text(L("关闭后仍记录速度和用量。从下一轮结束时生效。")).font(.caption).foregroundStyle(.secondary)
+            }
+            Divider()
             HStack{VStack(alignment:.leading,spacing:8){Text(L("窗口快捷键")).font(.headline);Text(shortcutEnabled ? shortcutDraft:L("已关闭")).font(.caption).foregroundStyle(.secondary)};Spacer();Button(L("修改")){tab="shortcut"}}
         }.padding(20).frame(maxWidth:.infinity,alignment:.leading).background(.white.opacity(0.035),in:RoundedRectangle(cornerRadius:12))
     }
@@ -115,7 +120,7 @@ struct MainControlPanelView:View {
         VStack(alignment:.leading,spacing:16){
             Text(L("实验性功能")).font(.headline)
             Toggle(L("工作中提醒上下文状态"),isOn:Binding(get:{model.contextReminders?.enabled==true},set:{enabled in Task{await model.setContextReminders(enabled)}})).toggleStyle(.switch).disabled(!model.serviceAvailable || model.changingContextReminders).accessibilityIdentifier("context-reminders-toggle")
-            Text(L("默认关闭。按已加载的自动压缩阈值在 75%、85%、90% 提醒。达到 95% 后，若 90% 以来没有工具活动且再等 10 秒仍无工具调用，额度和空间允许时会停止手动轮次，并在同一聊天续接一次。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(L("默认关闭。按已加载的自动压缩阈值在 85%、90%、95%、98% 提醒。达到 95% 后，若 90% 以来没有工具活动且再等 10 秒仍无工具调用，额度和空间允许时会停止手动轮次，并在同一聊天续接一次。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Text(L(model.contextReminders?.message ?? "上下文提醒已关闭")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Text(L("开启后请在 Codex 设置的 Hooks 中审核并信任新增 Hook，已运行的会话可能需要重新打开。提醒会占用少量上下文；暂不覆盖所有工具。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if let error=model.contextReminders?.error{Text(error).font(.caption).foregroundStyle(.orange)}
@@ -128,8 +133,6 @@ struct MainControlPanelView:View {
     }
     private func loadReminderDraft(){reminderDraft=model.contextReminders?.config;reminderRevision=model.contextReminders?.revision ?? 0;reminderDirty=false;reminderPreview=""}
     private func reminderText(_ key:WritableKeyPath<ContextReminderConfig,String>)->Binding<String>{Binding(get:{reminderDraft?[keyPath:key] ?? ""},set:{value in guard var draft=reminderDraft else{return};draft[keyPath:key]=value;reminderDraft=draft;reminderDirty=true;reminderPreview=""})}
-    private func reminderNumber(_ key:WritableKeyPath<ContextReminderFrequency,Int>)->Binding<Int>{Binding(get:{reminderDraft?.frequency[keyPath:key] ?? 0},set:{value in guard var draft=reminderDraft else{return};draft.frequency[keyPath:key]=value;reminderDraft=draft;reminderDirty=true;reminderPreview=""})}
-    private func reminderField(_ label:String,_ key:WritableKeyPath<ContextReminderFrequency,Int>)->some View {HStack{Text(L(label)).font(.caption);Spacer();TextField("",value:reminderNumber(key),format:.number.grouping(.never)).textFieldStyle(.roundedBorder).frame(width:105)}}
     private var reminderEditors:some View {
         VStack(alignment:.leading,spacing:14){
             Text(L("参数保存在本机，保存后从下一次 Hook 调用生效。可以关闭提醒后先编辑和预览。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -143,8 +146,6 @@ struct MainControlPanelView:View {
                     Text((model.contextReminders?.placeholders ?? []).map{"{"+$0+"}"}.joined(separator:" · ")).font(.system(size:11,design:.monospaced)).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                     Text(L("使用 _raw 字段可生成 JSON 数字；未知值为 null。模板只进行文本替换，不执行代码。")).font(.caption).foregroundStyle(.secondary)
                 }
-                Text(L("嵌入频率")).font(.headline)
-                reminderFrequency
                 Text(L("阈值提醒优先于常规间隔。普通提醒在新轮次、压缩后或符合工具回调频率时发送。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 reminderButtons
                 if reminderDirty{Text(L("尚未保存")).font(.caption).foregroundStyle(.orange)}
@@ -152,13 +153,6 @@ struct MainControlPanelView:View {
             }
         }.padding(.top,14)
     }
-    private var reminderFrequency:some View {VStack(spacing:10){
-        reminderField("状态变化最短间隔（秒）",\.minIntervalSeconds)
-        reminderField("常规提醒最短间隔（秒）",\.intervalSeconds)
-        reminderField("累计工具调用次数",\.toolCalls)
-        reminderField("上下文增量（tokens，0 为关闭）",\.growthTokens)
-        reminderField("最长提醒间隔（秒）",\.maxIntervalSeconds)
-    }}
     private var reminderButtons:some View {HStack{
         Button(L("预览嵌入内容")){guard let config=reminderDraft else{return};reminderBusy=true;Task{defer{reminderBusy=false};do{reminderPreview=try await model.previewContextReminderConfig(config)}catch{feedback=error.localizedDescription}}}
         Button(L("恢复默认参数")){reminderBusy=true;Task{defer{reminderBusy=false};do{reminderDraft=try await model.defaultContextReminderConfig();reminderDirty=true;reminderPreview=""}catch{feedback=error.localizedDescription}}}
@@ -175,17 +169,16 @@ struct MainControlPanelView:View {
             model.costPricingMode=mode
         } catch {feedback=error.localizedDescription}
     }
-    private func refreshModels(prices:Bool) async {
+    private func refreshPrices() async {
         guard !refreshingModels else{return}
         refreshingModels=true
         defer{refreshingModels=false}
         do {
             struct Result:Decodable {let count:Int;let updatedModels:[String]?}
-            let route=prices ? ControlAPI.refreshModelPrices:ControlAPI.refreshCodexModels
+            let route=ControlAPI.refreshModelPrices
             let result=try JSONDecoder().decode(Result.self,from:await model.api(route,body:[:]))
             await model.refresh()
-            if !prices {feedback=L("已刷新 {0} 个 Codex 模型",result.count)}
-            else if let updated=result.updatedModels,!updated.isEmpty {feedback=L("已更新模型价格：{0}",updated.joined(separator:", "))}
+            if let updated=result.updatedModels,!updated.isEmpty {feedback=L("已更新模型价格：{0}",updated.joined(separator:", "))}
             else {feedback=L("已核对 {0} 个模型的官方价格，费率无变化",result.count)}
         } catch {feedback=error.localizedDescription}
     }
@@ -202,9 +195,9 @@ struct MainControlPanelView:View {
             Text(L("维护工具")).font(.headline)
             HStack{Button(L("同步本地聊天"),systemImage:"arrow.clockwise"){Task{await model.scanChats();feedback=model.notice}}.disabled(model.working);Button(L("打开 Codex"),systemImage:"arrow.up.forward.app"){model.launchCodex()}}
             HStack {
-                Button(L("更新 Manager 模型价格"),systemImage:"arrow.clockwise"){Task{await refreshModels(prices:true)}}
-                Button(L("刷新 Codex 模型列表"),systemImage:"arrow.clockwise"){Task{await refreshModels(prices:false)}}
-            }.disabled(refreshingModels || !model.serviceAvailable)
+                Button(L("更新 Manager 模型价格"),systemImage:"arrow.clockwise"){Task{await refreshPrices()}}
+                Button(L("刷新 Codex 模型列表"),systemImage:"arrow.clockwise"){Task{await model.confirmModelRefresh()}}
+            }.disabled(refreshingModels || model.refreshingModels || !model.serviceAvailable)
         }.padding(20).frame(maxWidth:.infinity,alignment:.leading).background(.white.opacity(0.035),in:RoundedRectangle(cornerRadius:12))
     }
 }

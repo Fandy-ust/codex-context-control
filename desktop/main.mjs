@@ -145,7 +145,7 @@ async function api(action,params={}){
   if(action==='state')params={selectedIds:Array.isArray(params?.selectedIds)?params.selectedIds:typeof params?.selectedId==='string'?[params.selectedId]:[],includeCatalog:params?.includeCatalog===true,catalogRevision:params?.catalogRevision??null};
   const connection=readJSON(path.join(root,'connection.json'));
   if(!Number.isSafeInteger(connection?.port)||connection.port<1||connection.port>65535||!/^[a-f0-9]{64}$/.test(connection.token||''))throw Error('Local service connection is unavailable');
-  const response=await fetch(`http://127.0.0.1:${connection.port}${route.path}`,{method:route.method,headers:{Authorization:`Bearer ${connection.token}`},...(route.method==='POST'?{body:JSON.stringify(params)}:{}),signal:AbortSignal.timeout(['statistics','quota-analytics'].includes(action)?60000:30000)});
+  const response=await fetch(`http://127.0.0.1:${connection.port}${route.path}`,{method:route.method,headers:{Authorization:`Bearer ${connection.token}`},...(route.method==='POST'?{body:JSON.stringify(params)}:{}),signal:AbortSignal.timeout(['statistics','quota-analytics','refresh-codex-models'].includes(action)?60000:30000)});
   const body=await response.json();if(!response.ok)throw Error(localize(body.error||'Local service error'));
   if(action==='state'&&startup.firstStateMs==null){
     startup.firstStateMs=Math.round(performance.now());
@@ -175,6 +175,70 @@ const publish=()=>{
 };
 function ensureUiService(){
   return serviceStart??=ensureDaemon().finally(()=>{serviceStart=undefined;});
+}
+const modelDelivery=path.join(root,'model-notices.json');
+let missingModels=[],modelDialog=false,checkingModels=false,nextCheck=0;
+function deliverModels(){
+  if(!main||main.isDestroyed()||main.webContents.isLoading())return;
+  main.webContents.send('model-notice',missingModels);
+  if(!missingModels.length||modelDialog)return;
+  const seen=readJSON(modelDelivery,{});
+  const fresh=key=>missingModels.some(id=>!seen[key]?.includes(id));
+  function mark(key){
+    seen[key]=[...new Set([...(seen[key]??[]),...missingModels])];
+    atomicJSON(modelDelivery,seen);
+  }
+  if(fresh('system')&&Notification.isSupported()){
+    const notification=new Notification({title:label('Codex 有新模型','New Codex models'),body:missingModels.join(', ')});
+    notification.on('click',()=>{showMain();if(missingModels.length)void confirmModels();});
+    notification.show();
+    mark('system');
+  }
+  if(main.isVisible()&&fresh('prompt')){
+    mark('prompt');
+    void confirmModels();
+  }
+}
+async function checkModels(){
+  if(demo||smoke||checkingModels||modelDialog||Date.now()<nextCheck)return;
+  checkingModels=true;
+  try{
+    const result=await api('check-codex-models');
+    if(!modelDialog)missingModels=result.missing;
+    nextCheck=Date.now()+600000;
+    deliverModels();
+  }catch{nextCheck=Date.now()+300000;}
+  finally{checkingModels=false;}
+}
+async function confirmModels(){
+  if(modelDialog||demo||smoke)return;
+  modelDialog=true;
+  try{
+    const names=missingModels.join(', ');
+    const confirm=await dialog.showMessageBox(main,{
+      type:'question',message:label('刷新 Codex 模型列表？','Refresh Codex models?'),
+      detail:(names?names+'\n\n':'')+label('可用模型取决于当前账号。刷新后可能需要重启 Codex。空闲时将自动重启，有任务时会再次询问。','Availability depends on your account. Codex may need a restart. It will restart automatically when idle and ask again if tasks are running.'),
+      buttons:[label('稍后','Later'),label('刷新列表','Refresh')],defaultId:1,cancelId:0,noLink:true
+    });
+    if(confirm.response!==1)return;
+    let result=await api('refresh-codex-models',{confirmed:true});
+    if(!result.ids)throw Error(label('请先更新本地服务','Update the local service first'));
+    missingModels=missingModels.filter(id=>!result.ids.includes(id));
+    deliverModels();
+    const count=result.count;
+    if(result.restart==='busy'){
+      const choice=await dialog.showMessageBox(main,{
+        type:'warning',message:label('列表已刷新，Codex 仍有任务运行','Models refreshed. Codex is still working.'),
+        detail:label('建议完成后手动重启。强制暂停将中断当前任务并暂停已启用的队列监视，之后需要手动继续。','Restart manually when finished. Forcing a pause interrupts active turns and pauses enabled queue monitoring. Resume manually afterward.'),
+        buttons:[label('稍后手动重启','Restart manually later'),label('强制暂停并重启','Interrupt and restart')],defaultId:0,cancelId:0,noLink:true
+      });
+      if(choice.response!==1)return;
+      result=await api('refresh-codex-models',{confirmed:true,token:result.token});
+    }
+    const status=result.restart==='restarted'?label('已请求重启 Codex','Codex restart requested'):label('请在任务结束后手动重启 Codex','Restart Codex manually when tasks finish');
+    await dialog.showMessageBox(main,{message:label('已刷新 '+count+' 个模型','Refreshed '+count+' models'),detail:status+(missingModels.length?'\n'+label('当前账号暂未返回 ','Not returned for this account: ')+missingModels.join(', '):'')});
+  }catch(error){await dialog.showMessageBox(main,{type:'error',message:error.message});}
+  finally{modelDialog=false;refreshUpdateUI();}
 }
 function createWindow(menu=false){
   const height=menu?450:Math.min(920,screen.getPrimaryDisplay().workAreaSize.height);
@@ -215,6 +279,7 @@ function trayMenu(){return Menu.buildFromTemplate([{label:label('打开主窗口
 ipcMain.handle('context-manager',async(event,action,params)=>{
   if(![main?.webContents.id,trayWindow?.webContents.id].includes(event.sender.id)||event.senderFrame!==event.sender.mainFrame)throw Error('Unknown UI sender');
   if(!params||typeof params!=='object'||Array.isArray(params)||JSON.stringify(params).length>65536)throw Error('Invalid UI request');
+  if(action==='refresh-codex-models')return confirmModels();
   if(action==='account-switch'){
     if(params.action==='login-link')throw Error('Unknown UI request');
     if(params.action==='copy-login-link'){const result=await api(action,{action:'login-link'}),url=new URL(result.authUrl);if(url.protocol!=='https:'||!['auth.openai.com','chatgpt.com'].includes(url.hostname)||url.username||url.password)throw Error('Invalid sign-in URL');if(!smoke)clipboard.writeText(result.authUrl);return {ok:true};}
@@ -248,7 +313,12 @@ ipcMain.handle('context-manager',async(event,action,params)=>{
     const images=params.kind==='image';const result=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:label(images?'插入图片':'插入文件',images?'Insert images':'Insert files'),properties:['openFile','multiSelections'],...(images?{filters:[{name:'Images',extensions:['png','jpg','jpeg','webp','gif','bmp']}]}:{})});
     return {attachments:result.canceled?[]:result.filePaths.slice(0,20).map(file=>({path:file,name:path.basename(file),kind:/\.(png|jpe?g|webp|gif|bmp)$/i.test(file)?'image':'file'}))};
   }
-  if(action==='preferences')return {selection:languagePreference(),language:resolveLanguage(languagePreference()),english:JSON.parse(fs.readFileSync(path.join(repo,'src/locales/en.json'),'utf8')),version:pkg.version,demo,autoCheckUpdates:autoCheckUpdates(),quotaPool:readJSON(path.join(root,'ui-settings.json'),{}).quotaPool||null,shortcut:shortcutManager.status(),integration:demo?{enabled:false,registered:false,available:false,inactive:true}:windowsIntegrationStatus()};
+  if(action==='speed-summary'){
+    if(typeof params.enabled!=='boolean')throw Error('Invalid speed summary preference');
+    atomicJSON(updateSettingsFile,{...readJSON(updateSettingsFile,{}),showSpeedSummary:params.enabled});
+    return {enabled:params.enabled};
+  }
+  if(action==='preferences')return {showSpeedSummary:readJSON(updateSettingsFile,{}).showSpeedSummary!==false,selection:languagePreference(),language:resolveLanguage(languagePreference()),english:JSON.parse(fs.readFileSync(path.join(repo,'src/locales/en.json'),'utf8')),version:pkg.version,demo,autoCheckUpdates:autoCheckUpdates(),quotaPool:readJSON(path.join(root,'ui-settings.json'),{}).quotaPool||null,shortcut:shortcutManager.status(),integration:demo?{enabled:false,registered:false,available:false,inactive:true}:windowsIntegrationStatus()};
   if(action==='update-preferences'){if(typeof params.enabled!=='boolean')throw Error('Invalid update preference');setAutoCheckUpdates(params.enabled);refreshUpdateUI();return {enabled:autoCheckUpdates()};}
   if(action==='check-update'){const result=await updatePrompt.run();refreshUpdateUI();return result;}
   if(action==='integration-set'){
@@ -300,10 +370,12 @@ app.whenReady().then(async()=>{ensureRoot();ready=true;
 trayController.start();updateTray();nativeTheme.on('updated',updateTray);
 if(args.includes('--quit')){app.quit();}else{
   main??=createWindow();trayWindow??=createWindow(true);
+  main.on('show',deliverModels);
+  main.webContents.on('did-finish-load',deliverModels);
   shortcutManager.start();
   if(!args.includes('--background')&&!smoke){if(main.webContents.isLoading())main.once('ready-to-show',()=>showMain());else showMain();}
   if(!demo)void ensureUiService().catch(error=>console.error(error.message));
-  const refresh=async()=>{try{lastState=await api('state');serviceOnline=true;updateTray();}catch{serviceOnline=false;if(lastState){lastState={...lastState,bridgeCount:0,threads:lastState.threads.map(t=>({...t,connected:false,freshUsage:false}))};}updateTray();if(!demo&&Date.now()-lastServiceAttempt>15000){lastServiceAttempt=Date.now();try{await ensureUiService();}catch{}}}publish();if(!quitting&&!main.isDestroyed()&&!trayWindow.isDestroyed())timer=setTimeout(refresh,main.isVisible()||trayWindow.isVisible()?2000:lastState?.bridgeCount?3000:10000);};refresh();
+  const refresh=async()=>{try{lastState=await api('state');serviceOnline=true;updateTray();void checkModels();}catch{serviceOnline=false;if(lastState){lastState={...lastState,bridgeCount:0,threads:lastState.threads.map(t=>({...t,connected:false,freshUsage:false}))};}updateTray();if(!demo&&Date.now()-lastServiceAttempt>15000){lastServiceAttempt=Date.now();try{await ensureUiService();}catch{}}}publish();if(!quitting&&!main.isDestroyed()&&!trayWindow.isDestroyed())timer=setTimeout(refresh,main.isVisible()||trayWindow.isVisible()?2000:lastState?.bridgeCount?3000:10000);};refresh();
   if(!demo&&!smoke)main.webContents.once('did-finish-load',()=>{updatePrompt.run(true).then(refreshUpdateUI).catch(error=>console.error('Startup update check:',error.message));});
   if(smoke){
     if(process.platform==='win32'){

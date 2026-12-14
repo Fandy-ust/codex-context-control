@@ -5,7 +5,7 @@ import path from 'node:path';
 let output={};
 const deadline=setTimeout(()=>{process.stdout.write('{}\n');process.exit(0);},1500);
 try{
-  const home=process.argv[2];
+  const home=process.argv[2]==='reminder-hook'?process.env.CONTEXT_CONTROL_HOME:process.argv[2];
   if(!home||!path.isAbsolute(home))throw Error('Missing control home');
   const preference=JSON.parse(fs.readFileSync(path.join(home,'context-reminders.json'),'utf8'));
   // Drain stdin even while disabled so a large tool-result writer does not
