@@ -280,3 +280,8 @@ input[type=text]{background:#ffffff08;color:inherit;border:1px solid var(--line)
   background:#245cce; color:white; box-shadow:0 4px 16px #0004;
 }
 .model-notice:hover { background:#174dbb; }
+
+.settings-dialog input.switch.hook-blocked:checked,
+.queue-monitor-switch input.switch.hook-blocked:checked{background:#d93636;border-color:#d93636}
+.hook-warning{color:#ff7973;line-height:1.5;overflow-wrap:anywhere}
+@media(prefers-color-scheme:light){.hook-warning{color:#b32322}}

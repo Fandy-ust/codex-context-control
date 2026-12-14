@@ -100,7 +100,14 @@ struct ContextDevelopmentNotifications:Decodable {
     }
     let events:[Event]
 }
-struct ContextRemindersState:Decodable,Equatable {let enabled:Bool;let phase:String;let message:String;let error:String?;let config:ContextReminderConfig?;let revision:Int?;let placeholders:[String]?;let enabledChatIds:[String]?;let allChats:Bool?;let excludedChatIds:[String]?;let operationNotifications:Bool?;let hasOperationNotifications:Bool?
+struct HookTrustState:Decodable,Equatable {
+    let state:String
+    let blocked:Bool
+    let events:[String]
+    let message:String
+    let stop:String?
+}
+struct ContextRemindersState:Decodable,Equatable {let trust:HookTrustState?;let enabled:Bool;let phase:String;let message:String;let error:String?;let config:ContextReminderConfig?;let revision:Int?;let placeholders:[String]?;let enabledChatIds:[String]?;let allChats:Bool?;let excludedChatIds:[String]?;let operationNotifications:Bool?;let hasOperationNotifications:Bool?
     func manages(_ id:String)->Bool{enabled && (allChats==true ? excludedChatIds?.contains(id) != true : enabledChatIds?.contains(id)==true)}
 }
 struct UpdateState:Decodable,Equatable {let currentVersion:String;let available:Bool;let version:String?;let phase:String;let error:String?;let retryAt:Int?
@@ -902,6 +909,7 @@ struct ContentView: View {
                         if let error=model.previewError{Label(error,systemImage:"exclamationmark.circle").font(.callout).foregroundStyle(.orange)}
                         if !model.notice.isEmpty{Text(L(model.notice)).font(.caption).textSelection(.enabled).foregroundStyle(.secondary)}
                         let canManageContext = model.contextReminders?.enabled==true && chat.ephemeral != true && chat.canAcceptDirectInput != false
+                        let trust = canManageContext && model.contextReminders?.manages(chat.id)==true ? model.contextReminders?.trust : nil
                         if chat.compensation?.enabled==true || canManageContext {
                             HStack {
                                 if let compensation=chat.compensation,compensation.enabled,let message=compensation.message{Text(L(message)).font(.caption).foregroundStyle(["limited","unavailable"].contains(compensation.status) ? Color.orange:Color.secondary).fixedSize(horizontal:false,vertical:true)}
@@ -909,6 +917,7 @@ struct ContentView: View {
                                 if canManageContext {
                                     Toggle(L("自动管理上下文"),isOn:Binding(get:{model.contextReminders?.manages(chat.id)==true},set:{value in Task{await model.setChatContextReminders(chat.id,enabled:value)}}))
                                         .toggleStyle(.switch).fixedSize().disabled(!model.serviceAvailable || model.changingChatContextReminders)
+                                        .tint(trust?.blocked == true ? Color.red : Color.accentColor)
                                         .accessibilityIdentifier("chat-context-reminders-toggle")
                                     Button(L("日志")){contextLogChat=chat}.buttonStyle(.bordered).disabled(!model.serviceAvailable)
                                         .accessibilityIdentifier("chat-context-log")
@@ -916,6 +925,9 @@ struct ContentView: View {
                             }
                         }
                         Divider()
+                        if let trust=trust, trust.blocked || trust.state=="unknown" {
+                            Text(L(trust.message)).font(.caption).foregroundStyle(trust.blocked ? Color.red : Color.secondary).fixedSize(horizontal:false,vertical:true)
+                        }
                         TaskQueueStrip(model:model,chatID:chat.id)
                         ContextDetailsView(chatID:chat.id,title:chat.title,model:model).id(chat.id)
                     }else if model.initialStatePending{

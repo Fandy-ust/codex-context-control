@@ -127,7 +127,7 @@ test('experiment UI escapes editable prompts and templates and exposes preview, 
   const e=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
   const config=normalizeReminderConfig({prompt:'</textarea><script>alert(1)</script>',template:'{context_tokens}'}),html=contextReminderSettings({enabled:false},config,{e,t:s=>s,expanded:true,dirty:true,preview:'<script>preview</script>'});
   assert.ok(!html.includes('<script>'));assert.match(html,/&lt;\/textarea&gt;/);assert.equal((html.match(/data-reminder-frequency=/g)||[]).length,0);assert.match(html,/85%、90%、95%、98%/);for(const action of ['reminder-preview','reminder-defaults','reminder-save','reminder-reload'])assert.ok(html.includes('data-action="'+action+'"'));
-  assert.match(html,/id="context-reminders" class="switch"  /);assert.match(html,/尚未保存/);
+  const toggle=html.match(/<input[^>]+id="context-reminders"[^>]*>/)[0];assert.match(toggle,/aria-describedby="hook-status"/);assert.doesNotMatch(toggle,/\bchecked\b|\bdisabled\b|hook-blocked/);assert.match(html,/尚未保存/);
 });
 
 test('editing, toggling or restarting reminders cannot revive pre-compaction usage',()=>fixture(({create,clock,advance})=>{

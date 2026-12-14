@@ -119,12 +119,16 @@ struct MainControlPanelView:View {
     private var experimental:some View {
         VStack(alignment:.leading,spacing:16){
             Text(L("实验性功能")).font(.headline)
-            Toggle(L("工作中提醒上下文状态"),isOn:Binding(get:{model.contextReminders?.enabled==true},set:{enabled in Task{await model.setContextReminders(enabled)}})).toggleStyle(.switch).disabled(!model.serviceAvailable || model.changingContextReminders).accessibilityIdentifier("context-reminders-toggle")
+            Toggle(L("工作中提醒上下文状态"),isOn:Binding(get:{model.contextReminders?.enabled==true},set:{enabled in Task{await model.setContextReminders(enabled)}})).toggleStyle(.switch).disabled(!model.serviceAvailable || model.changingContextReminders).tint(model.contextReminders?.trust?.blocked==true ? Color.red : Color.accentColor).accessibilityIdentifier("context-reminders-toggle")
             Text(L("默认关闭。按已加载的自动压缩阈值在 85%、90%、95%、98% 提醒。达到 95% 后，若 90% 以来没有工具活动且再等 10 秒仍无工具调用，额度和空间允许时会停止手动轮次，并在同一聊天续接一次。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            Text(L(model.contextReminders?.message ?? "上下文提醒已关闭")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(L(model.contextReminders?.message ?? "上下文提醒已关闭")).font(.caption).foregroundStyle(model.contextReminders?.trust?.blocked==true ? Color.red : Color.secondary).fixedSize(horizontal:false,vertical:true)
+            if let trust=model.contextReminders?.trust {
+                if trust.blocked {Text(trust.events.joined(separator:" · ")).font(.caption).foregroundStyle(.red)}
+                if let stop=trust.stop, ["review","disabled","missing"].contains(stop) {Text(L("预算读取 Hook（Stop）不可用，请在 Codex 设置 → Hooks 中检查。")).font(.caption).foregroundStyle(.red)}
+            }
             Text(L("开启后请在 Codex 设置的 Hooks 中审核并信任新增 Hook，已运行的会话可能需要重新打开。提醒会占用少量上下文；暂不覆盖所有工具。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if let error=model.contextReminders?.error{Text(error).font(.caption).foregroundStyle(.orange)}
-            Toggle(L("为所有聊天开启自动管理"),isOn:Binding(get:{model.contextReminders?.allChats==true},set:{value in Task{await model.setAllContextReminders(value)}})).toggleStyle(.switch).disabled(!model.serviceAvailable || model.changingContextReminders || model.contextReminders?.enabled != true).accessibilityIdentifier("context-reminders-all-toggle")
+            Toggle(L("为所有聊天开启自动管理"),isOn:Binding(get:{model.contextReminders?.allChats==true},set:{value in Task{await model.setAllContextReminders(value)}})).toggleStyle(.switch).disabled(!model.serviceAvailable || model.changingContextReminders || model.contextReminders?.enabled != true).tint(model.contextReminders?.trust?.blocked==true ? Color.red : Color.accentColor).accessibilityIdentifier("context-reminders-all-toggle")
             Text(L("默认关闭，需逐个开启。打开后现有和新聊天默认开启，仍可在单个聊天中关闭。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Toggle(L("上下文管理开发通知"),isOn:Binding(get:{model.contextReminders?.operationNotifications==true},set:{value in Task{await model.setContextOperationNotifications(value)}})).toggleStyle(.switch).disabled(!model.serviceAvailable || model.changingContextReminders).accessibilityIdentifier("context-development-notifications-toggle")
             Text(L("默认关闭。发送状态提醒，或 CLI 请求扩容、压缩时显示系统通知。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)

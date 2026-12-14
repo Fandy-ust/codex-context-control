@@ -1,4 +1,11 @@
 {
+  "未找到上下文提醒 Hook，请关闭再开启提醒，然后在 Codex 设置 → Hooks 中审核。": "Context reminder hooks are missing. Turn reminders off and on, then review them in Codex Settings → Hooks.",
+  "提醒 Hook 已禁用，请到 Codex 设置 → Hooks 中启用并信任。": "Reminder hooks are disabled. Enable and trust them in Codex Settings → Hooks.",
+  "提醒 Hook 待审核，请到 Codex 设置 → Hooks 中审核并信任。": "Review and trust reminder hooks in Codex Settings → Hooks.",
+  "上下文提醒 Hook 已启用并受信任。": "Context reminder hooks are enabled and trusted.",
+  "无法确认 Hook 状态，稍后自动重试。": "Hook status unavailable. Will retry automatically.",
+  "正在检测 Hook 信任状态…": "Checking hook trust…",
+  "预算读取 Hook（Stop）不可用，请在 Codex 设置 → Hooks 中检查。": "Budget hook (Stop) unavailable. Check Codex Settings → Hooks.",
   "显示 Codex Speed 每轮统计": "Show Codex Speed after each turn",
   "关闭后仍记录速度和用量。从下一轮结束时生效。": "Speed and usage are still recorded when hidden. Applies at the end of the next turn.",
   "恢复配置兼容处理改变了配置内容，已停止恢复": "Restore compatibility processing changed configuration values; recovery was stopped.",

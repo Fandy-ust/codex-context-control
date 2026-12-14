@@ -6,7 +6,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 // The same complete, read-only handshake is used by both platforms and by the
 // Windows executable-chain preflight. Never send a turn or load user accounts.
-export async function probeAppServer({command,args=['app-server','--listen','stdio://'],env,cwd,timeout=4000,cleanupGrace=150,onEvent=()=>{}}){
+export async function probeAppServer({command,args=['app-server','--listen','stdio://'],env,cwd,timeout=4000,cleanupGrace=150,hookDirectory,onEvent=()=>{}}){
   const event=(name,details={})=>{try{onEvent(name,details);}catch{}};
   const child=spawn(command,args,{env,cwd,windowsHide:true,stdio:['pipe','pipe','pipe']});
   let timer,stage='initialize',stdoutBytes=0,stderrBytes=0;
@@ -32,8 +32,10 @@ export async function probeAppServer({command,args=['app-server','--listen','std
         if(stage==='initialize'){
           event('initialize_response',{ok:true});stage='config';
           send({method:'initialized'});
-          send({id:2,method:'config/read',params:{includeLayers:false}});
+          if(hookDirectory)send({id:2,method:'hooks/list',params:{cwds:[hookDirectory]}});
+          else send({id:2,method:'config/read',params:{includeLayers:false}});
         }else{
+          if(hookDirectory){resolve(message.result);return;}
           if(!object(message.result.config)){fail('probe-config-shape');return;}
           event('ready',{stdoutBytes,stderrBytes});resolve({ok:true,config:message.result.config});
         }

@@ -1,3 +1,7 @@
+## 0.28.21
+
+- Check the installed Codex hook status on Windows and macOS. Enabled reminder switches turn red when a required hook needs review, is disabled or is missing. Settings show the affected events and report budget hook problems separately.
+
 ## 0.28.20
 
 - Keep Windows and macOS Stop and context reminder commands stable across upgrades. Review the new CLI commands once during migration. Codex still reviews changed definitions.

@@ -52,6 +52,7 @@ import {reconcileWindowConfirmation} from './confirmation.mjs';
 import {inheritedForkPolicy} from './fork-budget.mjs';
 import {transitionExtensionBudgets} from './extension-transition.mjs';
 import {createContextExtensionManager} from './context-extension.mjs';
+import {createHookTrustMonitor} from './hook-trust.mjs';
 import {createContextReminders} from './context-reminders.mjs';
 import {createRuntimeFixManager} from './runtime-fix.mjs';
 import {ceilingModel,policyForModel,CONTEXT_CEILING_VERSION} from './context-ceiling.mjs';
@@ -213,7 +214,7 @@ export async function startDaemon() {
   const statisticsJSON=new WeakMap();
   const runtimeFix=createRuntimeFixManager();
   const extension=createContextExtensionManager();
-  const contextReminders=createContextReminders();
+  const contextReminders=createContextReminders({inspectTrust:createHookTrustMonitor({home:root,codex:codexHome})});
   contextReminders.reconcile();
   const compensation=createCompensationManager();
   function rebuildOwners(){owners.clear();for(const [peer,b]of bridges)for(const id of b.ids){if(!owners.has(id))owners.set(id,[]);owners.get(id).push(peer);}}

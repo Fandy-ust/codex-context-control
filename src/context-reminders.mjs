@@ -16,7 +16,7 @@ export function contextReminderCommand({home=root,platform=process.platform}={})
 }
 
 // Hooks return text only. Runtime protection is authorized separately.
-export function createContextReminders({home=root,codex=codexHome,command=()=>contextReminderCommand({home}),now=Date.now}={}){
+export function createContextReminders({home=root,codex=codexHome,command=()=>contextReminderCommand({home}),inspectTrust,now=Date.now}={}){
   const file=path.join(home,'context-reminders.json'),hooksFile=path.join(codex,'hooks.json');
   const logFile=path.join(home,'context-management-log.json');
   const chats=new Map(),notifications=[];let lastHookAt=null,lastReminderAt=null,reminderCount=0,error=null;
@@ -71,9 +71,9 @@ export function createContextReminders({home=root,codex=codexHome,command=()=>co
     enabledChatIds:Array.isArray(saved.enabledChatIds)?saved.enabledChatIds:[],excludedChatIds:Array.isArray(saved.excludedChatIds)?saved.excludedChatIds:[]});
   const enabledFor=id=>contextRemindersEnabledFor(scope(read()),id);
   const freshNotification=event=>now()-event.at<=60000;
-  function status(){const saved=read(),on=saved.enabled===true;return {...scope(saved),operationNotifications:saved.operationNotifications===true,hasOperationNotifications:saved.operationNotifications===true&&notifications.some(freshNotification),config:normalizeReminderConfig(saved.config),revision:saved.revision??0,placeholders:CONTEXT_REMINDER_FIELDS,lastHookAt,lastReminderAt,reminderCount,error,
+  function status(){const saved=read(),on=saved.enabled===true;const trust=inspectTrust?.(saved);return {...scope(saved),trust,operationNotifications:saved.operationNotifications===true,hasOperationNotifications:saved.operationNotifications===true&&notifications.some(freshNotification),config:normalizeReminderConfig(saved.config),revision:saved.revision??0,placeholders:CONTEXT_REMINDER_FIELDS,lastHookAt,lastReminderAt,reminderCount,error,
     phase:!on?'disabled':error?'error':lastHookAt?'receiving_hooks':'awaiting_hook',
-    message:!on?'上下文提醒已关闭':error?'提醒 Hook 配置失败，请关闭后重试':lastHookAt?'已收到提醒 Hook；按上下文变化补充状态':'已开启；请在 Codex 审核并信任 Hook，新会话加载后生效'};}
+    message:!on?'上下文提醒已关闭':error?'提醒 Hook 配置失败，请关闭后重试':trust?.message??(lastHookAt?'已收到提醒 Hook；按上下文变化补充状态':'已开启；请在 Codex 审核并信任 Hook，新会话加载后生效')};}
   function setEnabled(value){
     if(typeof value!=='boolean')throw Error('开关值无效');
     const previous=read(),nextCommand=value?command():previous.command??'';
