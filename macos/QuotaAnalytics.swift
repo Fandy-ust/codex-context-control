@@ -608,6 +608,18 @@ private struct QuotaAnalysisCard:View {
         return lo...max(lo+1,hi)
     }
     private func color(_ p:QuotaAnalysisPoint)->Color{colors[(groups.firstIndex(of:p.series ?? "") ?? 0)%colors.count].opacity(legendFocus == nil || p.series == legendFocus ? 1:0.14)}
+    private func weightedSummary(_ usd:Double)->some View {
+        let count=String(chart.sampleCount ?? 0)
+        let points=quotaNumber(chart.totalPP)
+        let intervals=L("可比较区间")
+        let summary:String="\(count) \(intervals) · \(points) pp"
+        let price:String=L("选段加权均值")+" $"+quotaRatioNumber(usd)
+        return HStack {
+            Text(price).font(.headline).foregroundStyle(Color.accentColor)
+            Text(summary)
+            Text(L("共享额度含 Chat / Work，可能拉低比值"))
+        }.font(.caption).foregroundStyle(.secondary)
+    }
     var body:some View {
         VStack(alignment:.leading,spacing:12){
             HStack(alignment:.firstTextBaseline){Image(systemName:chart.kind=="table" ? "list.number":chart.kind=="heatmap" ? "square.grid.2x2":chart.kind=="bar" ? "chart.bar":"chart.xyaxis.line").foregroundStyle(Color.accentColor);Text(L(chart.title)).font(.system(size:14,weight:.semibold));if let guide=chart.guide,!guide.isEmpty{Button{showGuide.toggle()}label:{Image(systemName:"info.circle")}.buttonStyle(.plain).accessibilityLabel(L("图表说明")).popover(isPresented:$showGuide){VStack(alignment:.leading,spacing:10){Text(L(chart.title)).font(.headline);ForEach(guide,id:\.self){Text(L($0)).font(.callout)}}.padding(18).frame(width:320)}};Spacer();if let headerControl{headerControl};Text(L(chart.yLabel)).font(.system(size:10)).foregroundStyle(.secondary)}.overlay{if let centerControl{centerControl}}
@@ -629,13 +641,7 @@ private struct QuotaAnalysisCard:View {
                     }
                 }
             }
-            if let usd=chart.weightedUSD{
-                HStack{
-                    Text(L("选段加权均值")+" $"+quotaRatioNumber(usd)).font(.headline).foregroundStyle(Color.accentColor)
-                    Text(String(chart.sampleCount ?? 0)+" "+L("可比较区间")+" · "+quotaNumber(chart.totalPP)+" pp")
-                    Text(L("共享额度含 Chat / Work，可能拉低比值"))
-                }.font(.caption).foregroundStyle(.secondary)
-            }
+            if let usd=chart.weightedUSD { weightedSummary(usd) }
             if chart.id=="weekly",!groups.isEmpty{
                 HStack{
                     Picker(L("选择额度周期"),selection:$weekFilter){
