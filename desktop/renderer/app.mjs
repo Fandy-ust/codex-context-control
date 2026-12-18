@@ -1271,21 +1271,27 @@ window.__contextQuotaSmoke=async function({preview=false}={}){
   for(const index of [0,1,2]){
     const getChart=()=>root.querySelectorAll('.qa-card .qa-chart')[index];
     getChart().scrollIntoView({block:'center',behavior:'instant'});
-    let svg,guide,screen;
+    let svg,guide,screen,moveTo;
     // Scroll suppression may outlast one frame, especially on scaled displays.
     for(let attempt=0;attempt<10;attempt++){
       await new Promise(resolve=>setTimeout(resolve,100));
       svg=getChart();guide=svg.querySelector('.qa-hover-guide');
-      const point=svg.querySelector('[data-qa-point]');
-      const local=new DOMPoint(Math.min(+svg.dataset.qaRight-5,Math.max(+svg.dataset.qaLeft+1,+point.dataset.qaX)),+svg.dataset.qaTop+20);
-      screen=local.matrixTransform(svg.getScreenCTM());
+      // Hit a visible sample, even after filtering. Keep both positions in
+      // plot coordinates so display scaling cannot move outside the line hit area.
+      const points=[...svg.querySelectorAll('[data-qa-point]')].filter(p=>p.style.display!=='none');
+      const left=+svg.dataset.qaLeft,right=+svg.dataset.qaRight,mid=(left+right)/2;
+      const point=points.sort((a,b)=>Math.abs(a.dataset.qaX-mid)-Math.abs(b.dataset.qaX-mid))[0];
+      const x=Math.min(right-2,Math.max(left+2,+point.dataset.qaX)),y=+svg.dataset.qaTop+20;
+      const matrix=svg.getScreenCTM();
+      screen=new DOMPoint(x,y).matrixTransform(matrix);
+      moveTo=new DOMPoint(x+(x>mid?-8:8),y+4).matrixTransform(matrix);
       svg.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:screen.x,clientY:screen.y}));
       if(guide.getAttribute('visibility')==='visible')break;
     }
     result.chartHover=result.chartHover&&guide.getAttribute('visibility')==='visible'&&!!document.querySelector('#qa-hover-tooltip .chart-tooltip-metrics')&&(!previousGuide||previousGuide.getAttribute('visibility')==='hidden');
     const before=document.querySelector('#qa-hover-tooltip')?.style.left;
-    svg.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:screen.x+(screen.x>innerWidth/2?-9:9),clientY:screen.y+4}));
-    result.chartHover=result.chartHover&&document.querySelector('#qa-hover-tooltip')?.style.left!==before;
+    svg.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:moveTo.x,clientY:moveTo.y}));
+    result.chartHover=result.chartHover&&!!before&&!!document.querySelector('#qa-hover-tooltip')&&document.querySelector('#qa-hover-tooltip').style.left!==before;
     previousGuide=guide;
   }
   document.dispatchEvent(new Event('scroll'));
