@@ -67,21 +67,6 @@ struct QuotaActivationView:View {
     }
 }
 
-struct InterruptedChat:Decodable,Equatable,Identifiable {
-    let id:String,turnId:String,name:String,at:Double,busy:Bool,error:String?
-}
-struct QuotaReserveState:Decodable,Equatable {
-    let interrupted:[InterruptedChat]?
-    struct Period:Decodable,Equatable,Identifiable {
-        let key:String,reset:Int,known:Bool,paused:Bool,hit:Bool
-        var id:String {key}
-    }
-    let enabled:Bool,force:Bool,five:Int,week:Int,reached:Bool,blocked:Bool
-    let skippedChats:[String]?
-    let periods:[Period]
-    let stopRunning:Bool,pending:Bool,bypass:Bool,until:Int,login:String?
-}
-
 private struct ReservePeriodControl:View {
     @ObservedObject var model:Controller
     let period:QuotaReserveState.Period
