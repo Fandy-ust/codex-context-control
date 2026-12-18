@@ -3,6 +3,7 @@ import {DEFAULT_REMINDER_CONFIG,normalizeReminderConfig,renderReminderConfig} fr
 import {accountQuotaViews,localQuotaAccounts,quotaWithSavedSignIns} from '../src/core/account-quota-link.mjs';
 import {openAccountBrowser} from './account-browser.mjs';
 import {createResetNotifier} from './quota-reset-notifications.mjs';
+import {createQuotaReserve} from '../src/quota-reserve.mjs';
 import {createQuotaActivation} from '../src/quota-activation.mjs';
 import {createTaskQueues} from '../src/task-queues.mjs';
 import {app,BrowserWindow,Notification,Tray,Menu,ipcMain,nativeImage,nativeTheme,screen,globalShortcut,shell,dialog,clipboard} from 'electron';
@@ -18,6 +19,7 @@ import {defaultRoot} from '../src/platform/index.mjs';
 import {createShortcutManager} from '../src/ui-shortcut.mjs';
 import {selectedQuota,quotaRemaining,quotaWindows,quotaStale} from '../src/quota-display.mjs';
 import {quotaIconBitmap} from './quota-icon.mjs';
+import {createTrayPopup,trayAnchor} from './tray-popup.mjs';
 import {createTrayController} from './tray-controller.mjs';
 import {createUpdatePrompt} from './update-prompt.mjs';
 import {demoQuotaAnalytics} from './quota-demo.mjs';
@@ -40,6 +42,9 @@ const demoCloudCredentials={};
 let demoLogins={profiles:[{id:'a'.repeat(32),email:'work@example.com',name:'Work',workspace:'demo-work',plan:'plus',subscriptionExpiresAt:Date.now()+14*86400000},{id:'b'.repeat(32),email:'personal@example.com',name:'Personal',workspace:'demo-personal',plan:'plus',subscriptionExpiresAt:Date.now()+28*86400000}],activeId:'a'.repeat(32),busy:false,restartRequired:false,job:null};
 let demoCloud={deviceName:'Demo workstation',statisticsMode:'current',excludedAccounts:[],excludedSyncAccounts:[],excludedDevices:[],accounts:[{id:'a'.repeat(32),label:'work@example.com',customName:'Work',current:true},{id:'b'.repeat(32),label:'personal@example.com',current:false}],deviceList:[],enabled:false,provider:'repository',repository:'',gistId:'',intervalMinutes:15,startup:true,deviceId:'00000000000000000000000000000000',error:null,running:false};
 const demoQueues=demo?createTaskQueues({quota:{state:()=>({...demoState.quota,updatedAt:Date.now()}),refresh:async()=>{}},thread:id=>demoState.threads.find(t=>t.id===id),start:async(id,task)=>{const chat=demoState.threads.find(t=>t.id===id);chat.status='active';chat.automaticTask={executionId:task.executionId,status:'running'};},interrupt:async(id)=>{const chat=demoState.threads.find(t=>t.id===id);chat.status='idle';if(chat.automaticTask)chat.automaticTask.status='interrupted';}}):null;
+let demoInterrupted=demo?[{id:'preview-1',turnId:'first',name:'整理项目文档',at:Date.now()-180000},{id:'preview-2',turnId:'second',name:'核对统计结果',at:Date.now()-360000}]:[];
+const demoReset=Math.floor(Date.now()/1000)+5000;
+const demoReserve=demo?createQuotaReserve({load:()=>({}),save:()=>{},read:()=>({account:{email:'preview@example.test'},rateLimits:{primary:{usedPercent:15,windowDurationMins:300,resetsAt:demoReset},secondary:{usedPercent:32,windowDurationMins:10080,resetsAt:demoReset+86400}}})}):null;
 const demoActivation=demo?createQuotaActivation({quota:{state:()=>({...demoState.quota,updatedAt:Date.now()}),refresh:async()=>{}},probe:async()=>{}}):null;
 const pkg=JSON.parse(fs.readFileSync(path.join(repo,'package.json'),'utf8'));
 // The Electron package is the installed product. A separately running controller
@@ -48,11 +53,11 @@ const uiUpdater=createUpdateManager({home:root,current:pkg.version,cacheFile:pat
 app.setName('Context Manager');app.setAppUserModelId('io.github.codex-context-control');
 app.setPath('userData',path.join(root,'ui-profile'));
 if(!app.requestSingleInstanceLock()){app.quit();}else{
-let main,trayWindow,quitting=false,lastState=null,serviceOnline=false,ready=false,timer,menuDragging=false,lastServiceAttempt=Date.now();
+let main,trayWindow,quitting=false,lastState=null,serviceOnline=false,ready=false,timer,trayPopup,lastServiceAttempt=Date.now();
 let serviceStart;
 const startup={windowVisibleMs:null,firstStateMs:null};
 const shortcutManager=createShortcutManager({read:()=>readJSON(path.join(root,'ui-settings.json'),{}),write:doc=>atomicJSON(path.join(root,'ui-settings.json'),doc),register:(key,callback)=>globalShortcut.register(key,callback),unregister:key=>globalShortcut.unregister(key),onTrigger:()=>toggleMain(),inactive:smoke});
-const trayController=createTrayController({create:image=>new Tray(image),render:({remaining,stale,dark})=>icon(remaining,stale,dark),handlers:{click:()=>toggleMenu(),'double-click':()=>showMain(),'right-click':()=>trayController.entry?.popUpContextMenu(trayMenu())}});
+const trayController=createTrayController({create:image=>new Tray(image),render:({remaining,stale,dark})=>icon(remaining,stale,dark),handlers:{click:()=>toggleMenu(),'double-click':()=>{if(!trayWindow?.isVisible()&&!trayWindow?.isFocused())toggleMenu();},'right-click':()=>trayController.entry?.popUpContextMenu(trayMenu())}});
 const resetNotifier=createResetNotifier({read:()=>readJSON(path.join(root,'quota-notification-delivery.json'),{}),save:value=>atomicJSON(path.join(root,'quota-notification-delivery.json'),value),show:([cn,en])=>{if(demo||smoke||!Notification.isSupported())return;const n=new Notification({title:'Context Manager',body:label(cn,en)});n.on('click',()=>showSettings());n.on('failed',(_event,error)=>console.error('Quota notification:',error));n.show();}});
 const creditsNotifier=createResetNotifier({read:()=>readJSON(path.join(root,'credits-notification-delivery.json'),{}),save:value=>atomicJSON(path.join(root,'credits-notification-delivery.json'),value),show:([cn,en])=>{if(demo||smoke||!Notification.isSupported())return;const n=new Notification({title:'Context Manager',body:label(cn,en)});n.on('click',()=>showSettings());n.on('failed',(_event,error)=>console.error('Quota notification:',error));n.show();}});
 const zh=()=>resolveLanguage(languagePreference())==='zh';
@@ -103,9 +108,13 @@ async function api(action,params={}){
     if(action==='state'||action==='quota-refresh'){
       const views=accountQuotaViews(demoLogins,demoState.quota);
       const quota={...quotaWithSavedSignIns(views),...localQuotaAccounts({profiles:demoLogins.profiles},demoState.quota)};
-      return structuredClone(action==='state'?{...demoState,quota,quotaActivation:demoActivation.state(),taskQueues:demoQueueState()}:quota);
+      return structuredClone(action==='state'?{...demoState,quota,quotaReserve:{...demoReserve.state(demoState.threads.map(t=>t.id)),interrupted:demoInterrupted},quotaActivation:demoActivation.state(),taskQueues:demoQueueState()}:quota);
     }
-    if(action==='quota-activation')return demoActivation.command(params);
+    if(action==='quota-activation'&&params.action==='interrupted'){
+      demoInterrupted=demoInterrupted.filter(row=>!params.items.some(item=>item.id===row.id));
+      return {...demoReserve.state(demoState.threads.map(t=>t.id)),interrupted:demoInterrupted};
+    }
+    if(action==='quota-activation')return params.action==='reserve'?{...demoReserve.command(params,demoState.threads.map(t=>t.id)),interrupted:demoInterrupted}:demoActivation.command(params);
     if(action==='task-queue'){if(params.action==='account-switch')demoAccountAuto={...demoAccountAuto,enabled:params.enabled};else demoQueues.command(params);return demoQueueState();}
     if(action==='statistics')return structuredClone({...demoStatistics,threadId:params.id});
     if(action==='quota-analytics')return demoQuotaAnalytics(params);
@@ -250,22 +259,25 @@ function createWindow(menu=false){
   win.on('close',event=>{if(!quitting){event.preventDefault();win.hide();publish();}});
   win.on('show',publish);win.on('hide',publish);win.on('focus',()=>win.webContents.send('refresh'));
   win.on('blur',()=>{if(win===main)globalShortcut.setSuspended(false);});
-  if(menu)win.on('blur',()=>{if(!menuDragging)win.hide();publish();});
+  if(menu)trayPopup=createTrayPopup({win,place:placeMenu});
   return win;
 }
 function showMain(id){if(!main)main=createWindow();if(main.isMinimized())main.restore();main.show();main.focus();trayWindow?.hide();if(id){if(main.webContents.isLoading())main.webContents.once('did-finish-load',()=>main.webContents.send('select-chat',id));else main.webContents.send('select-chat',id);}publish();}
 function toggleMain(){if(main?.isVisible()&&!main.isMinimized()&&main.isFocused()){main.hide();trayWindow?.hide();publish();}else showMain();}
 function showSettings(){showMain();if(main.webContents.isLoading())main.webContents.once('did-finish-load',()=>main.webContents.send('open-settings'));else main.webContents.send('open-settings');}
-function placeMenu(){
-  const bounds=trayController.entry.getBounds(),cursor=screen.getCursorScreenPoint(),display=screen.getDisplayNearestPoint(bounds.width?{x:bounds.x,y:bounds.y}:cursor),area=display.workArea;
+function placeMenu(anchor){
+  const area=screen.getDisplayNearestPoint({x:anchor.x,y:anchor.y}).workArea;
   const sections=trayState(lastState?.threads),count=sections.running.length+sections.recent.length;
-  const height=Math.min(area.height-16,Math.max(360,320+Math.min(count,8)*52));
-  const width=Math.min(400,area.width-16),x=Math.max(area.x+8,Math.min((bounds.width?bounds.x+Math.floor(bounds.width/2):cursor.x)-width/2,area.x+area.width-width-8));
-  const anchorY=bounds.height?bounds.y:cursor.y;
+  const height=Math.min(area.height-16,Math.max(420,360+Math.min(count,8)*52+Math.min(3,lastState?.quotaReserve?.interrupted?.length||0)*42));
+  const width=Math.min(400,area.width-16),x=Math.max(area.x+8,Math.min(anchor.x-width/2,area.x+area.width-width-8));
+  const anchorY=anchor.y;
   const y=anchorY>area.y+area.height/2?Math.max(area.y+8,area.y+area.height-height-8):Math.min(area.y+area.height-height-8,area.y+8);
   trayWindow.setBounds({x:Math.round(x),y:Math.round(y),width,height:Math.round(height)});
 }
-function toggleMenu(){if(trayWindow?.isVisible()){trayWindow.hide();return;}if(!trayWindow)trayWindow=createWindow(true);placeMenu();trayWindow.show();trayWindow.focus();publish();}
+function toggleMenu(){
+  trayWindow??=createWindow(true);
+  trayPopup.toggle(trayAnchor(trayController.entry.getBounds(),screen.getCursorScreenPoint()));
+}
 function icon(remaining,stale=false,dark=nativeTheme.shouldUseDarkColors){
   const {bitmap,width,height}=quotaIconBitmap(remaining,{dark,stale});
   return nativeImage.createFromBitmap(bitmap,{width,height,scaleFactor:1});
@@ -355,7 +367,7 @@ ipcMain.handle('context-manager',async(event,action,params)=>{
   if(action==='language'){if(!['auto','zh','en'].includes(params.selection))throw Error('Invalid language');atomicJSON(path.join(root,'language.json'),{selection:params.selection});main?.webContents.send('refresh');trayWindow?.webContents.send('refresh');return {ok:true};}
   if(action==='open-main'){showMain(typeof params.id==='string'?params.id:undefined);return {ok:true};}
   if(action==='hide'){BrowserWindow.fromWebContents(event.sender)?.hide();return {ok:true};}
-  if(action==='interaction'){if(event.sender===trayWindow?.webContents){menuDragging=params.dragging===true;if(!menuDragging&&!trayWindow.isFocused())trayWindow.hide();}return {ok:true};}
+  if(action==='interaction'){if(event.sender===trayWindow?.webContents){trayPopup.interaction(params.dragging===true);}return {ok:true};}
   if(action==='quit'){app.quit();return {ok:true};}
   if(action==='open-codex'){await openAccountDesktop({environment:codexLaunchEnvironment()});return {ok:true};}
   if(action==='diagnostics')return {version:pkg.version,platform:process.platform,arch:process.arch,serviceVersion:lastState?.version??null,loadedBridgeVersions:lastState?.bridges?.map(b=>b.version)??[],connectedBridges:lastState?.bridgeCount??0,logDirectory:integrationLogDirectory};
@@ -385,6 +397,27 @@ if(args.includes('--quit')){app.quit();}else{
     }
     const loaded=win=>new Promise((resolve,reject)=>{if(!win.webContents.isLoading())resolve();else{win.webContents.once('did-finish-load',resolve);win.webContents.once('did-fail-load',(_e,code,message)=>reject(Error(`${code}: ${message}`)));}});
     try{
+      if(args.includes('--tray-click-smoke')){
+        await Promise.all([loaded(main),loaded(trayWindow)]);
+        let opened=false,menuShown=false;
+        main.on('show',()=>{opened=true;});
+        trayWindow.on('show',()=>{menuShown=true;});
+        trayWindow.on('hide',()=>{menuShown=false;});
+        const pause=()=>new Promise(resolve=>setTimeout(resolve,150));
+        for(const events of [['click'],['click','double-click'],['double-click']]){
+          for(const event of events)trayController.entry.emit(event);
+          await pause();
+          if(opened||!menuShown)throw Error('Unexpected tray routing: '+events);
+          trayWindow.hide();
+          await pause();
+        }
+        trayController.entry.emit('click');
+        await pause();
+        await trayWindow.webContents.executeJavaScript("document.querySelector('.tray-top[data-action=open-main]').click()");
+        for(let i=0;i<15&&!opened;i++)await pause();
+        if(!opened||menuShown)throw Error('Tray open-main button failed');
+        console.log('TRAY_CLICK_SMOKE passed');app.exit(0);return;
+      }
       if(args.includes('--backups-smoke')){
         await loaded(main);await new Promise(r=>setTimeout(r,1000));
         const result=await main.webContents.executeJavaScript('window.__contextBackupsSmoke()');if(!result.ok)throw Error(JSON.stringify(result));
@@ -397,11 +430,57 @@ if(args.includes('--quit')){app.quit();}else{
         try{if(!globalShortcut.register(probe,()=>{})||!globalShortcut.isRegistered(probe))throw Error('Native shortcut registration failed');globalShortcut.setSuspended(true);if(!globalShortcut.isSuspended())throw Error('Native shortcut suspension failed');globalShortcut.setSuspended(false);}finally{globalShortcut.setSuspended(false);globalShortcut.unregister(probe);}
         if(globalShortcut.isRegistered(probe))throw Error('Native shortcut release failed');console.log('NATIVE_SHORTCUT_PROBE passed');
       }
-      await Promise.all([loaded(main),loaded(trayWindow)]);await new Promise(r=>setTimeout(r,1200));if(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR){const directory=path.resolve(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR);fs.mkdirSync(directory,{recursive:true});fs.writeFileSync(path.join(directory,'sidebar-quota.png'),(await main.webContents.capturePage()).toPNG());const footer=await main.webContents.executeJavaScript("(()=>{const r=document.querySelector('.sidebar-footer-row').getBoundingClientRect();return {x:8,y:Math.floor(r.top-10),width:Math.ceil(r.right),height:Math.ceil(r.height+20)}})()");fs.writeFileSync(path.join(directory,'quota-footer.png'),(await main.webContents.capturePage(footer)).toPNG());}const analyticsSmoke=await main.webContents.executeJavaScript('window.__contextQuotaSmoke({preview:true})');if(!analyticsSmoke.ok)throw Error(JSON.stringify(analyticsSmoke));main.showInactive();await new Promise(r=>setTimeout(r,250));if(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR)fs.writeFileSync(path.join(path.resolve(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR),'quota-analytics.png'),(await main.webContents.capturePage()).toPNG());if(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR){
+      await Promise.all([loaded(main),loaded(trayWindow)]);await new Promise(r=>setTimeout(r,1200));if(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR){const directory=path.resolve(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR);fs.mkdirSync(directory,{recursive:true});await main.webContents.executeJavaScript(`(async()=>{
+          const input=document.querySelector('[data-skip-chat]');
+          if(!input||input.disabled)throw Error('Chat limit switch missing');
+          for(const target of [true,false]){
+            document.querySelector('[data-skip-chat]').click();
+            await new Promise(r=>setTimeout(r,180));
+            const s=await window.contextManager.invoke('state',{});
+            if(s.quotaReserve.skippedChats.includes(input.dataset.skipChat)!==target)throw Error('Chat limit switch not saved');
+          }
+        })()`);
+        await main.webContents.executeJavaScript("document.querySelector('.reserve-launch').click()");
+        await main.webContents.executeJavaScript(`(()=>{
+          const el=document.querySelector('.reserve-pop input[type=number][data-reserve=week]');
+          el.value=15;for(const type of ['input','change'])el.dispatchEvent(new Event(type,{bubbles:true}));
+          document.querySelector('.reserve-pop').getAnimations().forEach(a=>a.finish());
+        })()`);
+        trayWindow.setSize(400,655);
+        await new Promise(resolve=>setTimeout(resolve,600));
+        await main.webContents.capturePage();
+        await trayWindow.webContents.executeJavaScript("window.contextManager.invoke('state',{}).then(s=>{if(s.quotaReserve.week!==15)throw Error('Quota reserve autosave failed')})");
+        await new Promise(resolve=>setTimeout(resolve,550));
+        fs.writeFileSync(path.join(directory,'reserve-tray.png'),(await trayWindow.webContents.capturePage()).toPNG());
+        fs.writeFileSync(path.join(directory,'reserve-toolbox.png'),(await main.webContents.capturePage()).toPNG());
+        await main.webContents.executeJavaScript(`(async()=>{
+          for(const [query,expected] of [['.interrupt-item [data-dismiss=false]',1],['.interruptions>.row [data-dismiss=false]',0]]){
+            document.querySelector('.reserve-pop '+query).click();
+            await new Promise(r=>setTimeout(r,250));
+            const value=await window.contextManager.invoke('state',{});
+            if(value.quotaReserve.interrupted.length!==expected)throw Error('Interrupted chat action failed');
+            if(!expected&&!document.querySelector('.reserve-pop .interruptions.empty-list'))throw Error('Empty interrupted list missing');
+          }
+        })()`);
+        await main.webContents.capturePage();
+        await new Promise(resolve=>setTimeout(resolve,350));
+        fs.writeFileSync(path.join(directory,'empty-interruptions.png'),(await main.webContents.capturePage()).toPNG());
+        await main.webContents.executeJavaScript("document.querySelector('.reserve-launch').click()");
+        await main.webContents.executeJavaScript("document.querySelector('.reserve-pop').getAnimations().forEach(a=>a.finish())");
+        await main.webContents.capturePage();
+        await new Promise(resolve=>setTimeout(resolve,300));
+        fs.writeFileSync(path.join(directory,'sidebar-quota.png'),(await main.webContents.capturePage()).toPNG());const footer=await main.webContents.executeJavaScript("(()=>{const r=document.querySelector('.sidebar-footer-row').getBoundingClientRect();return {x:8,y:Math.floor(r.top-10),width:Math.ceil(r.right),height:Math.ceil(r.height+20)}})()");fs.writeFileSync(path.join(directory,'quota-footer.png'),(await main.webContents.capturePage(footer)).toPNG());}const analyticsSmoke=await main.webContents.executeJavaScript('window.__contextQuotaSmoke({preview:true})');if(!analyticsSmoke.ok)throw Error(JSON.stringify(analyticsSmoke));main.showInactive();await new Promise(r=>setTimeout(r,250));if(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR)fs.writeFileSync(path.join(path.resolve(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR),'quota-analytics.png'),(await main.webContents.capturePage()).toPNG());if(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR){
         await main.webContents.executeJavaScript(`document.querySelector('.qa-card .qa-chart').scrollIntoView({block:'center'})`);await new Promise(resolve=>setTimeout(resolve,220));
         await main.webContents.executeJavaScript(`(()=>{const svg=document.querySelector('.qa-card .qa-chart'),points=[...svg.querySelectorAll('[data-qa-point]')],p=points[Math.floor(points.length/3)],screen=new DOMPoint(+p.dataset.qaX,+svg.dataset.qaTop+35).matrixTransform(svg.getScreenCTM());svg.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,clientX:screen.x,clientY:screen.y}));})()`);
         await new Promise(resolve=>setTimeout(resolve,100));
         fs.writeFileSync(path.join(path.resolve(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR),'quota-chart-hover.png'),(await main.webContents.capturePage()).toPNG());
+        await main.webContents.executeJavaScript('window.__contextPricePreview("remaining")');
+        await new Promise(resolve=>setTimeout(resolve,250));
+        fs.writeFileSync(path.join(path.resolve(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR),'quota-comparison.png'),(await main.webContents.capturePage()).toPNG());
+        await main.webContents.executeJavaScript(`document.querySelector('[data-range-picker="outlook"]').click();document.querySelector('.qa-days-grid button').click()`);
+        await new Promise(resolve=>setTimeout(resolve,150));
+        fs.writeFileSync(path.join(path.resolve(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR),'quota-range.png'),(await main.webContents.capturePage()).toPNG());
+        await main.webContents.executeJavaScript('document.querySelector(".qa-calendar").close()');
         await main.webContents.executeJavaScript('window.__contextPricePreview()');await new Promise(resolve=>setTimeout(resolve,220));
         fs.writeFileSync(path.join(path.resolve(process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR),'quota-price-overlay.png'),(await main.webContents.capturePage()).toPNG());
         await main.webContents.executeJavaScript('window.__contextQuotaSmoke({preview:true})');

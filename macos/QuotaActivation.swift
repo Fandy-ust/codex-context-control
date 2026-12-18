@@ -66,3 +66,155 @@ struct QuotaActivationView:View {
         catch{message=error.localizedDescription}
     }
 }
+
+struct InterruptedChat:Decodable,Equatable,Identifiable {
+    let id:String,turnId:String,name:String,at:Double,busy:Bool,error:String?
+}
+struct QuotaReserveState:Decodable,Equatable {
+    let interrupted:[InterruptedChat]?
+    struct Period:Decodable,Equatable,Identifiable {
+        let key:String,reset:Int,known:Bool,paused:Bool,hit:Bool
+        var id:String {key}
+    }
+    let enabled:Bool,force:Bool,five:Int,week:Int,reached:Bool,blocked:Bool
+    let skippedChats:[String]?
+    let periods:[Period]
+    let stopRunning:Bool,pending:Bool,bypass:Bool,until:Int,login:String?
+}
+
+private struct ReservePeriodControl:View {
+    @ObservedObject var model:Controller
+    let period:QuotaReserveState.Period
+    let value:Int
+    @State private var drag:Double?
+    @State private var center:Int?
+    @State private var text=""
+    @FocusState private var editing:Bool
+    private var range:ClosedRange<Double>{
+        let base=center ?? value
+        return Double(max(0,base-8))...Double(min(100,base+8))
+    }
+    var body:some View {
+        VStack(spacing:6){
+            HStack {
+                Text(L(period.key=="five" ? "5小时":"每周")).bold().foregroundStyle(period.hit ? Color.orange:Color.primary)
+                Spacer(minLength:0)
+                Toggle(L(period.paused ? "已暂停":"暂停本周期"),isOn:Binding(get:{period.paused},set:{model.setReserve("pause-"+period.key,$0,reset:period.reset)}))
+                    .disabled(!period.known || model.quotaReserve?.enabled != true)
+            }
+            HStack(spacing:4){
+                Slider(value:Binding(get:{drag ?? Double(value)},set:{drag=$0}),in:range,step:1,onEditingChanged:{active in
+                    if active {center=value}
+                    else {if let drag {model.setReserve(period.key,Int(drag))};drag=nil;center=nil}
+                })
+                TextField("",text:Binding(get:{editing ? text:String(Int(drag ?? Double(value)))},set:{input in
+                    if input.isEmpty {text="";return}
+                    if let n=Int(input), (0...100).contains(n){text=input;model.setReserve(period.key,n)}
+                })).focused($editing).frame(width:36).multilineTextAlignment(.center)
+                    .onChange(of:editing){_,on in if on {text=String(value)}}
+                    .onSubmit{editing=false}
+                Text("%").foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth:.infinity)
+    }
+}
+
+struct ReservePanel:View {
+    @ObservedObject var model:Controller
+    var settings=false
+    var body:some View {
+        if let r=model.quotaReserve {
+            VStack(alignment:.leading,spacing:8){
+                HStack {
+                    Text(L("Chat 额度限制")).font(.headline)
+                    Spacer()
+                    Toggle(L(!r.enabled ? "保护已关闭":r.bypass ? "已临时放行":r.pending ? "等待额度确认":r.reached ? (r.force ? "已拦截":"已到保留线"):(r.force ? "强制":"仅提醒")),isOn:Binding(get:{r.enabled},set:{model.setReserve("enabled",$0)}))
+                        .help(L("全局额度保护"))
+                }
+                HStack(spacing:14){
+                    ForEach(r.periods){p in ReservePeriodControl(model:model,period:p,value:p.key=="five" ? r.five:r.week)}
+                }
+                if settings {
+                    Toggle(L("达到保留线时禁止新任务"),isOn:Binding(get:{r.force},set:{model.setReserve("force",$0)}))
+                    Toggle(L("同时停止进行中的任务"),isOn:Binding(get:{r.stopRunning},set:{model.setReserve("stopRunning",$0)})).disabled(!r.force)
+                    Text(L("关闭拦截后仅提醒。切号后先核对额度。临时放行只对本账号有效，至触发限制的周期重置；无可用周期时放行 1 小时。")).foregroundStyle(.secondary)
+                }
+                if settings || r.blocked || r.bypass {
+                    HStack {
+                        Toggle(L("本账号临时放行"),isOn:Binding(get:{r.bypass},set:{model.setReserve("pause-current",$0)})).disabled(r.login==nil)
+                        if r.bypass { Text(Date(timeIntervalSince1970:Double(r.until)),style:.relative) }
+                    }
+                }
+                InterruptedChatList(model:model,rows:r.interrupted ?? [],settings:settings)
+                if let error=model.reserveError {Text(error).foregroundStyle(.orange)}
+            }.font(.caption).toggleStyle(.switch).controlSize(.small).padding(10)
+             .background(Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:14))
+        }
+    }
+}
+
+private struct InterruptedChatList:View {
+    @ObservedObject var model:Controller
+    let rows:[InterruptedChat]
+    let settings:Bool
+    var body:some View {
+        Divider()
+        HStack {
+            Text(L("中断列表")+" · "+String(rows.count)).bold()
+            Spacer()
+            if rows.isEmpty {Text(L("暂无中断的聊天")).foregroundStyle(.secondary)} else {
+                Button(L("全部继续")){model.continueChats(rows.filter{!$0.busy})}
+                    .buttonStyle(.borderedProminent).disabled(rows.allSatisfy{$0.busy} || model.quotaReserve?.login==nil)
+            }
+        }
+        if !rows.isEmpty {
+            ScrollView {
+                VStack(alignment:.leading,spacing:8){
+                    ForEach(rows){ row in
+                        VStack(alignment:.leading,spacing:2){
+                            HStack {
+                                Text(row.name).lineLimit(1).help(row.name)
+                                Spacer()
+                                if row.busy {ProgressView().controlSize(.small)}
+                                else {
+                                    Button(L("继续")){model.continueChats([row])}.disabled(model.quotaReserve?.login==nil)
+                                    Button(L("移除")){model.continueChats([row],dismiss:true)}.buttonStyle(.plain)
+                                }
+                            }
+                            if let error=row.error { Text(L(error)).foregroundStyle(.orange) }
+                            else if settings {Text(Date(timeIntervalSince1970:row.at/1000),style:.relative).foregroundStyle(.secondary)}
+                        }
+                    }
+                }
+            }.frame(height:min(132,CGFloat(rows.count)*(settings ? 54:36)))
+            Text(L(settings ? "使用当前账号在原聊天发送继续指令。移除仅清除本机记录。":"使用当前账号继续原聊天")).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+}
+struct ReserveToolbox:View {
+    @ObservedObject var model:Controller
+    @State private var open=false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body:some View {
+        VStack(alignment:.trailing,spacing:10){
+            if open {
+                VStack(alignment:.leading){
+                    Text(L("快捷工具箱")).font(.headline)
+                    ReservePanel(model:model)
+                }.padding(12).frame(width:376).background(.regularMaterial,in:RoundedRectangle(cornerRadius:20))
+                 .shadow(color:.black.opacity(0.25),radius:18,y:8)
+                 .transition(.scale(scale:0.45,anchor:.bottomTrailing).combined(with:.opacity))
+            }
+            Button{withAnimation(reduceMotion ? nil:.spring(response:0.38,dampingFraction:0.72)){open.toggle()}}label:{
+                Image(systemName:"wrench.and.screwdriver").frame(width:42,height:42)
+                    .foregroundStyle(model.quotaReserve?.blocked==true ? Color.orange:Color.primary)
+                    .background(open ? PanelStyle.blue:Color.secondary.opacity(0.25),in:RoundedRectangle(cornerRadius:15))
+            }.buttonStyle(.plain).help(L("快捷工具箱"))
+            .overlay(alignment:.topTrailing){
+                if let n=model.quotaReserve?.interrupted?.count,n>0 {
+                    Text(String(n)).font(.caption2).padding(4).background(PanelStyle.blue,in:Capsule()).offset(x:5,y:-5).allowsHitTesting(false)
+                }
+            }
+        }
+    }
+}

@@ -18,6 +18,7 @@ test('downloaded installer validates payload, installs with empty PATH, and surv
   assert.equal(installerIcon,panelIcon);
   assert.deepEqual(fs.readFileSync(path.join(resources,'localization-en.json')),fs.readFileSync(path.join(panel,'Contents/Resources/localization-en.json')));
   assert.ok(manifest.files['src/locales/en.json']);
+  assert.ok(manifest.files['src/statistics.wasm']);
   assert.ok(!manifest.files['node_modules/js-tiktoken/dist/index.js']);
   assert.ok(manifest.files['node_modules/js-tiktoken/dist/ranks/o200k_base.js']);
   r=run(path.join(payload,'vendor/node'),['--input-type=module','-e',`const {Bridge}=await import(${JSON.stringify('file://'+path.join(payload,'src/bridge.mjs'))}); const {Tiktoken}=await import(${JSON.stringify('file://'+path.join(payload,'node_modules/js-tiktoken/dist/lite.js'))}); const {default:ranks}=await import(${JSON.stringify('file://'+path.join(payload,'node_modules/js-tiktoken/dist/ranks/o200k_base.js'))}); if(new Tiktoken(ranks).encode('你好 world').length<1)process.exit(1);`]);assert.equal(r.status,0,r.stderr);

@@ -56,6 +56,9 @@ export function sidebarQuota({quota,pool,available=true,t,escape:e,language='zh'
   const bucket=selectedQuota(quota,pool),windows=quotaWindows(bucket),stale=quotaStale(quota,available);
   const label=t('账户剩余额度','Remaining account quota');
   const rows=windows.map(window=>{
+    if(cached&&window.resetsAt&&window.resetsAt*1000<=Date.now()){
+      return `<span class="sidebar-quota-window" title="${e(t('上次记录','Cached observation'))}"><span class="sidebar-quota-label">${e(quotaPeriod(window,t))}</span><span class="quota-reset">${e(t('记录已过期','Expired'))}</span></span>`;
+    }
     const remaining=Math.max(0,Math.min(100,window.remainingPercent));
     const reset=window.resetsAt?t('重置：{0}','Resets: {0}',new Date(window.resetsAt*1000).toLocaleString(language==='zh'?'zh-CN':'en-US')):t('重置时间暂不可用','Reset time unavailable');
     const outline=quotaOutlinePath(180,44);
@@ -73,7 +76,8 @@ export function accountQuotaSummary(options){
 }
 
 export function sidebarAccounts(options){
-  const {quota,pool,t,escape:e}=options;
+  const {pool,t,escape:e}=options;
+  const quota=options.quota?.sidebarView??options.quota;
   const accounts=[...(quota?.accounts||[])].filter(a=>a.showQuota!==false).sort((a,b)=>Number(b.current)-Number(a.current));
   const row=(value,cached=false)=>sidebarCredits({...options,quota:value,observation:value?.creditBaselines?.[selectedQuota(value,pool)?.id]??(cached?undefined:options.observation)})+sidebarQuota({...options,quota:value,cached});
   if(!accounts.length)return quota?.accounts?.length?'':`<div class="sidebar-footer-row">${row(quota)}</div>`;

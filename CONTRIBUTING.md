@@ -19,6 +19,10 @@ Keep each PR focused. State the behavior change, affected platforms, migration i
 
 Use shared fixtures under `test/fixtures/contracts/` for behavior visible on both platforms. Native preview calculations may differ in implementation for responsiveness, but must satisfy these fixtures; they are not the authoritative policy writer.
 
+## Statistics
+
+The Windows and Mac packages include `src/statistics.wasm`. To change the Rust implementation, install Rust, run `rustup target add wasm32-unknown-unknown`, then run `npm run build:statistics` and `node --test test/statistics-rust.test.mjs`. Include the rebuilt module with changes to `rust/statistics.rs`. The build uses the Rust standard library and the app's existing o200k_base vocabulary.
+
 ## Validation
 
 ```sh

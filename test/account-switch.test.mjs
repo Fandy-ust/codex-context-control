@@ -336,3 +336,23 @@ test('reads membership expiry from matching local sign-ins and fills dates for p
   assert.equal(quota.current.email,'first@example.test');
   assert.doesNotMatch(JSON.stringify(quota),/id_token|access_token|refresh_token|header\./);
 });
+
+test('switch reuses one verified session for quota, commits before opening and tolerates a quota failure',async t=>{
+ let calls=0,fail=false;
+ const events=[];
+ const f=fixture(t,{
+  session:({home})=>({read:async()=>info(JSON.parse(fs.readFileSync(path.join(home,'auth.json')))),async rateLimits(){
+    calls++;if(fail)throw Error('offline');
+    return {rateLimits:{primary:{usedPercent:99,windowDurationMins:300,resetsAt:Math.floor(Date.now()/1000)+500}}};
+  },close(){}}),
+  onSwitched(profile,value){
+   assert.equal(JSON.parse(fs.readFileSync(path.join(f.codexHome,'auth.json'))).tokens.account_id,profile.workspace);
+   events.push(value?.account.profileId??'pending');
+  },
+  openDesktop:async()=>{events.push('opened');}
+ });
+ const a=auth('first'),b=auth('second');f.setProfiles([a,b]);
+ const switchTo=v=>f.manager.command({action:'switch',id:credentialProfile(v,info(v)).id,confirmed:true});
+ await switchTo(b);fail=true;await switchTo(a);
+ assert.equal(calls,2);assert.deepEqual(events,[credentialProfile(b,info(b)).id,'opened','pending','opened']);
+});

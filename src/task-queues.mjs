@@ -159,5 +159,21 @@ export function createTaskQueues({load=()=>({}),save=()=>{},quota,thread,start,p
     }catch(error){for(const q of queues.values())if(active(q)){q.state='waiting-quota';q.message=error.message;}persist();}
     finally{ticking=false;}
   }
-  persist();return {list,get,command,tick,continuationEnabled:()=>continuationEnabled,scheduleQuotaGate:chatId=>scheduleGate(queues.get(chatId)?.config??defaultQueueConfig(),quota.state()),schedules:()=>schedules.list(),schedule(p){const result=schedules.schedule({...p,settings:{quota:{...(queues.get(p.id)?.config??defaultQueueConfig()),retryEnabled:false}}});void tick();return result;},cancelSchedule:(chatId,scheduleId)=>schedules.cancel(chatId,scheduleId),observeThread:chat=>schedules.observe(chat),cancelSchedules:(chatId,reason)=>schedules.cancelWaiting(chatId,reason),async suspend(){suspended++;while(ticking)await new Promise(r=>setTimeout(r,20));let resumed=false;return ()=>{if(!resumed){resumed=true;suspended--;}};},close(){closed=true;clearInterval(timer);inhibit(false);}};
+  async function resumeInterrupted(item,executionId,submit){
+    const q=queues.get(item.id);
+    const task=item.executionId&&q?.tasks.find(t=>t.executionId===item.executionId);
+    if(q?.tasks.some(t=>t.status==='running'))throw Error('队列状态更新中，请稍后重试');
+    if(task&&task.kind!=='current'){
+      if(task.status!=='interrupted')throw Error('队列任务已变化，请检查队列');
+      const gate=queueQuotaGate(task.settings?.quota??q.config,quota.state(),now());
+      if(!gate.valid||gate.blocked)throw Error('队列额度尚未确认或已到保留线');
+    }
+    const result=await submit();
+    if(!result?.turnId||result.executionId!==executionId)throw Error('未确认继续，请检查原聊天');
+    if(task&&task.kind!=='current'&&q.tasks.includes(task)){
+      Object.assign(task,{executionId,status:'running',startedAt:now(),finishedAt:null,interruptRequested:false,error:null});
+      delete task.retry;persist();
+    }
+  }
+  persist();return {list,get,command,tick,resumeInterrupted,continuationEnabled:()=>continuationEnabled,scheduleQuotaGate:chatId=>scheduleGate(queues.get(chatId)?.config??defaultQueueConfig(),quota.state()),schedules:()=>schedules.list(),schedule(p){const result=schedules.schedule({...p,settings:{quota:{...(queues.get(p.id)?.config??defaultQueueConfig()),retryEnabled:false}}});void tick();return result;},cancelSchedule:(chatId,scheduleId)=>schedules.cancel(chatId,scheduleId),observeThread:chat=>schedules.observe(chat),cancelSchedules:(chatId,reason)=>schedules.cancelWaiting(chatId,reason),async suspend(){suspended++;while(ticking)await new Promise(r=>setTimeout(r,20));let resumed=false;return ()=>{if(!resumed){resumed=true;suspended--;}};},close(){closed=true;clearInterval(timer);inhibit(false);}};
 }

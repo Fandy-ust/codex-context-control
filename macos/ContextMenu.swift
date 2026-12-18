@@ -16,7 +16,7 @@ extension Controller {
     var runningChats:[Chat] {serviceAvailable ? chats.filter(\.isRunning):[]}
     var recentChats:[Chat] {Array(chats.filter{$0.menuEligible && ($0.lastActivityAt ?? 0)>0 && (!serviceAvailable || !$0.isRunning)}.prefix(5))}
     var busiestContext:Chat? {runningChats.filter{$0.freshUsage==true && $0.contextFraction != nil}.max{($0.contextFraction ?? 0)<($1.contextFraction ?? 0)}}
-    var contextMenuHeight:CGFloat {min(menuHeightLimit,max(300,CGFloat(runningChats.count+recentChats.count)*52+295))}
+    var contextMenuHeight:CGFloat {min(menuHeightLimit,max(300,CGFloat(runningChats.count+recentChats.count)*52+415+(quotaReserve?.interrupted?.isEmpty==false ? 200:0)))}
 }
 
 @MainActor func managerStatusImage(progress:Double?)->NSImage {
@@ -76,6 +76,7 @@ private struct MenuRowFrames:PreferenceKey {
                     .font(.system(size:13)).padding(.horizontal,10).padding(.vertical,7).contentShape(Rectangle())
             }.buttonStyle(ContextMenuButtonStyle())
             AccountQuotaSection(model:model)
+            ReservePanel(model:model)
             Divider().padding(.horizontal,8)
             ScrollView {
                 VStack(alignment:.leading,spacing:2){

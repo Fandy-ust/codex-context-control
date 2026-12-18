@@ -16,6 +16,9 @@ test('only the connected source of the displayed quota suppresses the refresh wa
  try{
   const c=JSON.parse(fs.readFileSync(path.join(control,'connection.json'))),headers={authorization:`Bearer ${c.token}`};
   assert.equal((await request('state')).costPricingMode,'api');
+  const reserve=await fetch(`http://127.0.0.1:${c.port}/quota/activation`,{method:'POST',headers,body:JSON.stringify({action:'reserve',key:'week',value:22})});
+  assert.equal(reserve.status,200);assert.equal((await reserve.json()).week,22);
+  assert.equal((await request('state')).quotaReserve.week,22);
   const setPricing=mode=>fetch(`http://127.0.0.1:${c.port}/models/prices/mode`,{method:'POST',headers,body:JSON.stringify({mode})});
   assert.deepEqual(await (await setPricing('flat')).json(),{mode:'flat'});
   assert.equal((await request('state')).costPricingMode,'flat');
@@ -32,6 +35,15 @@ test('only the connected source of the displayed quota suppresses the refresh wa
   let state=await request('state');assert.equal(state.quota.updatedAt,observation.observedAt);assert.equal(state.quota.stale,true);assert.equal(state.quota.displayStale,false);
   const next={...observation,observedAt:Date.now(),rateLimitsByLimitId:{codex:{...observation.rateLimitsByLimitId.codex,primary:{...observation.rateLimitsByLimitId.codex.primary,usedPercent:59}}}};
   await source.call('observeQuota',next);state=await request('state');
+  const configureReserve=async(key,value)=>{const res=await fetch(`http://127.0.0.1:${c.port}/quota/activation`,{method:'POST',headers,body:JSON.stringify({action:'reserve',key,value})});assert.equal(res.status,200);return res.json();};
+  await configureReserve('stopRunning',false);
+  const policy=await configureReserve('five',41);
+  assert.equal(policy.blocked,true);
+  const prompt=()=>request('contextReminderHook',{hook_event_name:'UserPromptSubmit',session_id:'new-task'});
+  assert.equal((await prompt()).decision,'block');
+  await configureReserve('force',false);
+  assert.deepEqual(await prompt(),{});
+  await configureReserve('five',0);
   assert.equal(state.quota.buckets[0].primary.remainingPercent,41,'client notifications must bypass the ten-second local refresh throttle');
   await source.call('observeQuota',{...next,observedAt:next.observedAt+1,rateLimitsByLimitId:{codex:{...next.rateLimitsByLimitId.codex,primary:{...next.rateLimitsByLimitId.codex.primary,usedPercent:60}}}});
   state=await request('state');assert.equal(state.quota.buckets[0].primary.remainingPercent,40,'consecutive notifications update without waiting for a polling tick');

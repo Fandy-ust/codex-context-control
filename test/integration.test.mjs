@@ -93,6 +93,10 @@ test('real runtime through the actual bridge preserves history, tools, permissio
     fs.writeFileSync(path.join(control,'language.json'),JSON.stringify({selection:'zh'}));
     const hook=await request('hook',{sessionId:a});assert.match(hook.systemMessage,/目标可用 700,000/);assert.match(hook.systemMessage,/压缩 90%（630,000）/);
     fs.writeFileSync(path.join(control,'language.json'),JSON.stringify({selection:'en'}));
+    const uiSettings=path.join(control,'ui-settings.json');
+    fs.writeFileSync(uiSettings,JSON.stringify({showSpeedSummary:false}));
+    assert.deepEqual(await request('hook',{sessionId:a}),{});
+    fs.writeFileSync(uiSettings,JSON.stringify({showSpeedSummary:true}));
     const englishHook=await request('hook',{sessionId:a});assert.match(englishHook.systemMessage,/Target usable 700,000/);assert.match(englishHook.systemMessage,/compaction 90% \(630,000\)/);
     assert.ok(!englishHook.systemMessage.includes('目标可用'));
     fs.rmSync(path.join(control,'language.json'));

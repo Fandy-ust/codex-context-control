@@ -37,6 +37,7 @@ try{
   let s=install();assert.equal(s.version,7);assert.deepEqual(s.futurePreference,{keep:true});assert.equal(fs.existsSync(s.installedApp),true);assert.equal(path.extname(s.node),'.exe');
   assert.equal(s.hookCommand,null);assert.equal(fs.existsSync(path.join(home,'automatic-startup.json')),false);assert.equal(JSON.parse(fs.readFileSync(path.join(home,'integration.json'))).enabled,false);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home,'state.json'),'utf8')),state);
+  assert.ok(WebAssembly.validate(fs.readFileSync(path.join(s.codeRoot,'src/statistics.wasm'))));
   const version=spawnSync(s.shim,['--version'],{env,encoding:'utf8',windowsHide:true,timeout:15000});assert.equal(version.status,0,version.stderr);assert.match(version.stdout,/^codex-cli /);
   const hook=spawnSync(s.shim,['--hook'],{env,input:'{"hook_event_name":"Stop","session_id":"unknown"}',encoding:'utf8',windowsHide:true,timeout:10000});assert.equal(hook.status,0,hook.stderr);assert.deepEqual(JSON.parse(hook.stdout),{});
   const cli=path.join(home,'bin/context-manager.cmd');assert.ok(fs.existsSync(cli));

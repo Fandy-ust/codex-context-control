@@ -1,5 +1,5 @@
 import {quotaReliability,annotateQuotaCharts} from './quota-analysis-presentation.mjs';
-import {HOUR, DAY, WEEK, finite, sum, distribution, fitLine, usageBetween} from './quota-statistics.mjs';
+import {HOUR, DAY, WEEK, finite, sum, distribution, fitLine, usageBetween, localHourReader} from './quota-statistics.mjs';
 import {QUOTA_CHARTS, QUOTA_SECTIONS} from './quota-chart-catalog.mjs';
 import {normalizeQuotaCycles} from './quota-observations.mjs';
 import {buildQuotaOutlook} from './quota-outlook.mjs';
@@ -11,12 +11,6 @@ const reset = n => Number.isSafeInteger(n) && n > 0 && n < 8640000000000;
 const round = n => Math.round(n * 10000) / 10000;
 const cycleKey = (p, role) => reset(p[role + 'Reset']) ? String(p[role + 'Reset']) : null;
 const MAX_GAP = 30 * 60000;
-const dateLabel = (at, zone) => new Intl.DateTimeFormat('en-CA', {timeZone: zone, month: '2-digit', day: '2-digit'}).format(at);
-function localParts(at, zone) {
-  const fields = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23'}).formatToParts(at).map(p => [p.type, p.value]));
-  return {date: `${fields.year}-${fields.month}-${fields.day}`, hour: Number(fields.hour)};
-}
-
 // Positive deltas use a cumulative anchor: rounded zero-percent observations
 // contribute tokens to the next change. Resets, backwards readings and gaps
 // start a new anchor; none of those are reported as consumption.
@@ -82,11 +76,17 @@ function chartPoints(intervals) {
     tokens: p.tokens, pp: p.pp, estimated:p.estimated, durationHours:p.duration/HOUR, cacheRate: p.cacheRate, requests: p.requests, start: p.start, end: p.end}));
 }
 
-export function buildQuotaAnalytics({snapshots = [], requests = [], currentScope = null, progress = null} = {}, options = {}) {
+// Everything here depends on which observations are in the window.
+// Forecasts and reset countdowns are evaluated separately at display time.
+export function prepareQuotaAnalytics({snapshots = [], requests = [], currentScope = null} = {}, options = {}, normalize = normalizeQuotaCycles) {
   const now = finite(options.now) ? options.now : Date.now(), days = [28, 56, 84].includes(options.days) ? options.days : 28;
-  let zone = options.timeZone || 'UTC';try {localParts(now, zone);} catch {zone = 'UTC';}
+  let zone = options.timeZone || 'UTC';
+  try {new Intl.DateTimeFormat('en-CA', {timeZone:zone});} catch {zone = 'UTC';}
+  const dateLabel = new Intl.DateTimeFormat('en-CA', {timeZone:zone, month:'2-digit', day:'2-digit'}).format;
+  const clockLabel = new Intl.DateTimeFormat('en-GB', {timeZone:zone, hour:'2-digit', minute:'2-digit', hour12:false}).format;
+  const localParts = localHourReader(zone);
   const cutoff = now - days * DAY;
-  const normalized=normalizeQuotaCycles(snapshots.filter(p=>finite(p.at)&&p.at<=now+60000&&p.at>=cutoff&&typeof p.scope==='string'&&typeof p.bucket==='string'));
+  const normalized=normalize(snapshots.filter(p=>finite(p.at)&&p.at<=now+60000&&p.at>=cutoff&&typeof p.scope==='string'&&typeof p.bucket==='string'));
   const all=normalized.snapshots.sort((a,b)=>a.at-b.at);
   const scopeIds=[...new Set(all.map(p=>p.scope))];
   const validRequests = requests.filter(p => finite(p.at) && p.at >= cutoff && p.at <= now && Number.isSafeInteger(p.input) && p.input >= 0 && Number.isSafeInteger(p.output) && p.output >= 0).sort((a, b) => a.at - b.at);
@@ -95,9 +95,11 @@ export function buildQuotaAnalytics({snapshots = [], requests = [], currentScope
     const rows=all.filter(p=>p.scope===id),pools=[...new Set(rows.map(p=>p.bucket))];
     const pool=pools.includes(options.pool)?options.pool:pools.includes('codex')?'codex':pools[0];
     const selected=rows.filter(p=>p.bucket===pool);
-    const score=quotaIntervals(selected,uniqueRequests,'weekly',{minDelta:1,maxGap:WEEK}).intervals.filter(p=>p.tokens>0&&!p.unknownRequests).length
-      +quotaIntervals(selected,uniqueRequests,'five',{minDelta:1,maxGap:5*HOUR}).intervals.filter(p=>p.tokens>0&&!p.unknownRequests).length;
-    return {id,pools,pool,selected,score};
+    const weekly = quotaIntervals(selected,uniqueRequests,'weekly',{minDelta:1,maxGap:WEEK});
+    const five = quotaIntervals(selected,uniqueRequests,'five',{minDelta:1,maxGap:5*HOUR});
+    const comparable = p => p.tokens > 0 && !p.unknownRequests;
+    const score = weekly.intervals.filter(comparable).length + five.intervals.filter(comparable).length;
+    return {id,pools,pool,selected,score,weekly,five};
   });
   const manual=profiles.find(p=>p.id===options.scope);
   const eligible=options.pool?profiles.filter(p=>p.pools.includes(options.pool)):profiles;
@@ -112,20 +114,43 @@ export function buildQuotaAnalytics({snapshots = [], requests = [], currentScope
   // to a single model just because its peers were hidden by the picker.
   const forModel=result=>({...result,intervals:model?result.intervals.filter(p=>p.model===model&&!p.unknownRequests):result.intervals});
   const modelPairs=values=>model?values.filter(p=>p.model===model&&!p.unknownRequests):values;
-  const weekly = forModel(quotaIntervals(selected, uniqueRequests, 'weekly')), five = forModel(quotaIntervals(selected, uniqueRequests, 'five'));
-  const comparableWeekly=forModel(quotaIntervals(selected,uniqueRequests,'weekly',{minDelta:1,maxGap:WEEK})),comparableFive=forModel(quotaIntervals(selected,uniqueRequests,'five',{minDelta:1,maxGap:5*HOUR}));
+  // The short-gap series is used only for its discontinuity count.
+  const weekly = quotaIntervals(selected, [], 'weekly', {minDelta: Infinity});
+  const five = quotaIntervals(selected, [], 'five', {minDelta: Infinity});
+  const comparableWeekly = forModel(chosen?.weekly ?? {intervals:[]});
+  const comparableFive = forModel(chosen?.five ?? {intervals:[]});
   const accountWeeklyPairs=observedQuotaPairs(selected,uniqueRequests,'weekly');
   const weeklyPairs=modelPairs(accountWeeklyPairs),fivePairs=modelPairs(observedQuotaPairs(selected,uniqueRequests,'five'));
   const weeklyCycles = groupCycles(selected, 'weekly'), fiveCycles = groupCycles(selected, 'five');
   const latestWeekly = [...selected].reverse().find(p => validPercent(p.weeklyUsed) && reset(p.weeklyReset));
   const latestFive = [...selected].reverse().find(p => validPercent(p.fiveUsed) && reset(p.fiveReset));
+  const costCalendar = tokenCostCalendar(requests,{now,timeZone:zone,model,costDate:options.costDate,costStart:options.costStart,costEnd:options.costEnd,costPeriod:options.costPeriod});
+  const outlookRows = normalize(snapshots.filter(p=>p.scope===currentScope&&finite(p.at)&&p.at<=now&&p.at>=now-366*DAY)).snapshots;
+  return {now, days, zone, dateLabel, clockLabel, localParts, adjusted:normalized.adjusted, scopeIds,
+    manual:!!manual, scope, poolIds, pool, selected, model, models, filteredRequests, weekly, five,
+    comparableWeekly, comparableFive, accountWeeklyPairs, weeklyPairs, fivePairs, weeklyCycles, fiveCycles,
+    latestWeekly, latestFive, costCalendar, outlookRows};
+}
+
+export function buildQuotaAnalytics(source = {}, options = {}, normalize = normalizeQuotaCycles) {
+  const prepared = prepareQuotaAnalytics(source, options, normalize);
+  return finishQuotaAnalytics(source, options, prepared, prepared.now);
+}
+
+export function finishQuotaAnalytics({requests = [], currentScope = null, progress = null}, options, prepared, now) {
+  const {days, zone, dateLabel, clockLabel, localParts, adjusted, scopeIds,
+    manual, scope, poolIds, pool, selected, model, models, filteredRequests, weekly, five,
+    comparableWeekly, comparableFive, accountWeeklyPairs, weeklyPairs, fivePairs, weeklyCycles, fiveCycles,
+    latestWeekly, latestFive, costCalendar, outlookRows} = prepared;
   const currentWeek = latestWeekly?.weeklyReset * 1000 > now ? String(latestWeekly.weeklyReset) : null;
   const weekStart = currentWeek ? Number(currentWeek) * 1000 - WEEK : null;
   const currentUsage = weekStart == null ? null : usageBetween(filteredRequests, weekStart - 1, now);
+  const weeklyByFive = aggregateBy(weeklyPairs, p => p.fiveCycle);
+  const fiveByCycle = aggregateBy(fivePairs, p => p.cycle);
   const windows = fiveCycles.map(([id, points]) => {
     const start = Number(id) * 1000 - 5 * HOUR, end = Number(id) * 1000;
     const observedStart = points[0].at, observedEnd = points.at(-1).at;
-    const wk = weeklyPairs.filter(p => p.fiveCycle === id), fh = fivePairs.filter(p => p.cycle === id);
+    const wk = weeklyByFive.get(id) || [], fh = fiveByCycle.get(id) || [];
     const pairKeys=new Map(fh.map(p=>[p.start+':'+p.end,p]));
     const matched=wk.filter(p=>pairKeys.has(p.start+':'+p.end));
     const pairedWeeklyPP=sum(matched.map(p=>p.pp)),pairedFivePP=sum(matched.map(p=>pairKeys.get(p.start+':'+p.end).pp));
@@ -136,7 +161,7 @@ export function buildQuotaAnalytics({snapshots = [], requests = [], currentScope
       // Ratios use the tokens aligned with the same weekly deltas, not all tokens in the window.
       alignedTokens: sum(wk.map(p => p.tokens)), alignedFiveTokens: sum(fh.map(p => p.tokens)), ...usage,
       partial: observedStart - start > 5 * 60000 || Math.min(now, end) - observedEnd > 5 * 60000 || points.some((p,i)=>i>0&&p.at-points[i-1].at>MAX_GAP) || matched.length<fh.length,
-      label: dateLabel(start, zone) + ' ' + new Intl.DateTimeFormat('en-GB', {timeZone: zone, hour: '2-digit', minute: '2-digit', hour12: false}).format(start)};
+      label: dateLabel(start) + ' ' + clockLabel(start)};
   });
   const comparable = comparableWeekly.intervals.filter(p => p.tokens > 0 && p.pp >= 1 && !p.unknownRequests);
   const weekComparable = comparable.filter(p => p.cycle === currentWeek);
@@ -146,6 +171,7 @@ export function buildQuotaAnalytics({snapshots = [], requests = [], currentScope
   const set = (id, points, extra = {}) => Object.assign(data.get(id), {points}, extra);
 
   const curve = [];
+  const cycleTime = new Intl.DateTimeFormat('sv-SE',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format;
   weeklyCycles.forEach(([id, values], index) => {
     let prior = null, segment = 0;
     const sampled = new Map();
@@ -161,7 +187,7 @@ export function buildQuotaAnalytics({snapshots = [], requests = [], currentScope
       if (seen.has(p.at)) continue;seen.add(p.at);
       const x = (p.at - (Number(id) * 1000 - WEEK)) / DAY;
       if (x < 0 || x > 7) continue;
-      curve.push({id: id + ':' + p.at, x, y: p.weeklyUsed, series: dateLabel(Number(id) * 1000 - WEEK, zone), segment: id + ':' + part, at: p.at, current: index === weeklyCycles.length - 1});
+      curve.push({id: id + ':' + p.at, x, y: p.weeklyUsed, series: cycleTime(Number(id)*1000-WEEK)+' → '+cycleTime(Number(id)*1000), segment: id + ':' + part, at: p.at, current: index === weeklyCycles.length - 1});
     }
   });
   set('weekly', curve.sort((a, b) => a.at - b.at), {xMax: 7, yMax: 100, note: '按实际额度重置周期对齐；缺测处断开'});
@@ -176,16 +202,16 @@ export function buildQuotaAnalytics({snapshots = [], requests = [], currentScope
   const efficiencyPoints=windows.filter(p => p.weeklyPP >= 1 && p.alignedTokens > 0).map((p, i) => windowPoint(p, p.alignedTokens / p.weeklyPP, i));
   if(!fiveCycles.length)for(const [id,values] of aggregateBy(comparable,p=>p.cycle)){
     const totalTokens=sum(values.map(p=>p.tokens)),weeklyPP=sum(values.map(p=>p.pp));
-    efficiencyPoints.push({id,x:efficiencyPoints.length,y:totalTokens/weeklyPP,label:dateLabel(Number(id)*1000-WEEK,zone),series:'本机观测',tokens:totalTokens,weeklyPP,at:Number(id)*1000-WEEK});
+    efficiencyPoints.push({id,x:efficiencyPoints.length,y:totalTokens/weeklyPP,label:dateLabel(Number(id)*1000-WEEK),series:'本机观测',tokens:totalTokens,weeklyPP,at:Number(id)*1000-WEEK});
   }
   set('efficiency',efficiencyPoints,{xLabel:fiveCycles.length?'5h 窗口':'Weekly 周期',summary:distribution(efficiencyPoints.map(p=>p.y)),empty:data.get('weekly-scatter').empty,note:'使用与 Weekly 变化对齐的 token；不足 1 个百分点不换算'});
   const heat = [];
   weeklyCycles.forEach(([id], row) => {
     const start = Number(id) * 1000 - WEEK;
     const groups = aggregateBy(weeklyPairs.filter(p => p.cycle === id), p => Math.floor((p.end - start) / DAY));
-    for (const [day, values] of groups) if (day >= 0 && day < 7) heat.push({id: id + ':' + day, x: day, y: row, value: sum(values.map(p => p.pp)), label: dateLabel(start, zone), series: 'Weekly 百分点'});
+    for (const [day, values] of groups) if (day >= 0 && day < 7) heat.push({id: id + ':' + day, x: day, y: row, value: sum(values.map(p => p.pp)), label: dateLabel(start), series: 'Weekly 百分点'});
   });
-  set('weeks', heat, {xMax: 7, rows: weeklyCycles.map(([id]) => dateLabel(Number(id) * 1000 - WEEK, zone)), note: '空格表示无可比较观测，不代表零消耗'});
+  set('weeks', heat, {xMax: 7, rows: weeklyCycles.map(([id]) => dateLabel(Number(id) * 1000 - WEEK)), note: '空格表示无可比较观测，不代表零消耗'});
   const cumulative = [];let tokenTotal = 0, ppTotal = 0, priorEnd=null,segment=0;
   for (const p of weeklyPairs.filter(p => p.cycle === (currentWeek || weeklyCycles.at(-1)?.[0]))) {
     if(priorEnd!==p.start){segment++;cumulative.push({id:p.id+':start',x:p.start,y:tokenTotal,rightY:ppTotal,at:p.start,segment:String(segment),series:'累计 token'});}
@@ -205,7 +231,7 @@ export function buildQuotaAnalytics({snapshots = [], requests = [], currentScope
   const boxes = [];
   for (const [id, values] of aggregateBy(comparable, p => p.cycle)) {
     if (values.length < 3) continue;const d = distribution(values.map(p => p.tokens / p.pp));
-    boxes.push({id, x: boxes.length, y: d.median, low: d.min, high: d.max, q1: d.q1, q3: d.q3, samples: d.count, label: dateLabel(Number(id) * 1000 - WEEK, zone), series: 'Token / Weekly 百分点'});
+    boxes.push({id, x: boxes.length, y: d.median, low: d.min, high: d.max, q1: d.q1, q3: d.q3, samples: d.count, label: dateLabel(Number(id) * 1000 - WEEK), series: 'Token / Weekly 百分点'});
   }
   set('boxplot', boxes);
   const recent = accountWeeklyPairs.filter(p => p.cycle===currentWeek&&now-p.end<=DAY), hours=sum(recent.map(p=>p.duration))/HOUR;
@@ -227,7 +253,7 @@ export function buildQuotaAnalytics({snapshots = [], requests = [], currentScope
   const threshold = costDist && costDist.count >= 5 ? costDist.q3 + 1.5 * (costDist.q3 - costDist.q1) : null;
   set('anomalies', windows.filter(p => p.weeklyPP >= 1 && p.alignedTokens > 0).map(p => ({id: p.id, x: p.alignedTokens, y: p.weeklyPP, series: threshold != null && p.weeklyPP / p.alignedTokens * 1e6 > threshold ? '偏高' : '一般观测', label: p.label, at: p.start})), {note: '至少五个窗口后按四分位距标记偏高值'});
   const hourly = new Map();
-  for (const p of weeklyPairs) {const part = localParts(p.end, zone), key = part.date + ':' + part.hour;const old = hourly.get(key);hourly.set(key, {...part, value: (old?.value || 0) + p.pp});}
+  for (const p of weeklyPairs) {const part = localParts(p.end), key = part.date + ':' + part.hour;const old = hourly.get(key);hourly.set(key, {...part, value: (old?.value || 0) + p.pp});}
   const dates = [...new Set([...hourly.values()].map(p => p.date))].sort();
   set('hours', [...hourly].map(([id, p]) => ({id, x: p.hour, y: dates.indexOf(p.date), value: p.value, label: p.date, series: 'Weekly 百分点'})), {xMax: 24, rows: dates, note: '差值记在观测结束的小时，不插值填补空白'});
   set('ratio', windows.filter(p => p.pairedWeeklyPP >= 1).map((p, i) => windowPoint({...p,weeklyPP:p.pairedWeeklyPP,fivePP:p.pairedFivePP}, p.pairedFivePP / p.pairedWeeklyPP, i)), {note: '同一窗口的观测增量之比，部分窗口不代表完整消耗'});
@@ -245,10 +271,10 @@ export function buildQuotaAnalytics({snapshots = [], requests = [], currentScope
   for(const c of data.values())if(['efficiency','boxplot','models','cache','ratio','anomalies','weekly-scatter','five-hour-scatter'].includes(c.id))c.reliability=quotaReliability(comparable,{unknownAccount:scope==='history'||scope==='unidentified',pending:progress?.pending||0});
   annotateQuotaCharts([...data.values()]);
   const simpleChartIds=['weekly','windows','weeks','ranking',...(data.get('models').points.length>=2?['models']:[])].filter(supported);
-  return {simpleChartIds,reliability,costCalendar:tokenCostCalendar(requests,{now,timeZone:zone,model,costDate:options.costDate,costStart:options.costStart,costEnd:options.costEnd,costPeriod:options.costPeriod}),model,models,modelNotice:model?'已按模型筛选本机 Token；额度对比只使用单模型区间，混合区间不归因。账户已用百分比与预测仍为账户整体。':'当前汇总全部模型；不同模型的 Token 与额度消耗关系可能不同，可选择模型分别比较。',dashboard:buildQuotaOutlook(normalizeQuotaCycles(snapshots.filter(p=>finite(p.at)&&p.at<=now&&p.at>=now-366*DAY)).snapshots,{currentScope,pool:options.pool,now,requests,timeZone:zone,outlookOverlayCount:options.outlookOverlayCount,outlookSmoothing:options.outlookSmoothing,outlookStart:options.outlookStart,outlookEnd:options.outlookEnd}),schemaVersion: 1, generatedAt: now, timeZone: zone, days, scope, pool, capabilities,selection:{mode:manual?'manual':'auto',label:scopes.find(p=>p.id===scope)?.label||'本机记录'},scopes, pools: poolIds.map(id => ({id, label: id})), sections: visibleSections, charts: [...data.values()],
+  return {simpleChartIds,reliability,costCalendar,model,models,modelNotice:model?'已按模型筛选本机 Token；额度对比只使用单模型区间，混合区间不归因。账户已用百分比与预测仍为账户整体。':'当前汇总全部模型；不同模型的 Token 与额度消耗关系可能不同，可选择模型分别比较。',dashboard:buildQuotaOutlook(outlookRows,{currentScope,pool:options.pool,now,requests,timeZone:zone,outlookOverlayCount:options.outlookOverlayCount,outlookSmoothing:options.outlookSmoothing,fiveStep:options.fiveStep,weekStep:options.weekStep,balanceSmoothing:options.balanceSmoothing,outlookStart:options.outlookStart,outlookEnd:options.outlookEnd}),schemaVersion: 1, generatedAt: now, timeZone: zone, days, scope, pool, capabilities,selection:{mode:manual?'manual':'auto',label:scopes.find(p=>p.id===scope)?.label||'本机记录'},scopes, pools: poolIds.map(id => ({id, label: id})), sections: visibleSections, charts: [...data.values()],
     overview: {weeklyUsed: currentWeek ? latestWeekly.weeklyUsed : null, fiveUsed: latestFive?.fiveReset * 1000 > now ? latestFive.fiveUsed : null,
       tokens: currentUsage?.requests ? currentUsage.tokens : !capabilities.weekly&&filteredRequests.length?sum(filteredRequests.map(p=>p.input+p.output)):null, tokensPerPP: weekComparable.length ? sum(weekComparable.map(p => p.tokens)) / sum(weekComparable.map(p => p.pp)) : null,
       updatedAt: selected.at(-1)?.at || null, largestWindow: largestWindow ? {label: largestWindow.label, weeklyPP: largestWindow.weeklyPP} : null},
-    quality: {snapshots: selected.length, requests: filteredRequests.length, comparableIntervals: comparable.length,estimatedIntervals:comparable.filter(p=>p.estimated).length,resetTimeAdjustments:normalized.adjusted,discontinuities: weekly.skipped + five.skipped, unknownAccount: scope === 'history' || scope === 'unidentified', progress,
+    quality: {snapshots: selected.length, requests: filteredRequests.length, comparableIntervals: comparable.length,estimatedIntervals:comparable.filter(p=>p.estimated).length,resetTimeAdjustments:adjusted,discontinuities: weekly.skipped + five.skipped, unknownAccount: scope === 'history' || scope === 'unidentified', progress,
       notes: [...(comparable.some(p=>p.estimated)?['较长间隔按两次读数的净变化计算，不推断中间消耗时间']:[]),...(progress?.unreadable?['部分聊天记录不在本机，相关 token 可能缺失']:[]),'额度来自账户观测；token 仅涵盖本机记录，多设备使用可能使两者不匹配', '缓存 token 已包含在输入中，推理 token 已包含在输出中，不重复相加', '百分比取整、延迟、额度重置和缺测会影响换算；这里展示相关性，不提供固定兑换率']}};
 }

@@ -1,3 +1,63 @@
+## 0.28.36
+
+- Compact menu quota windows and keep the local interrupted chat list visible even when empty.
+
+## 0.28.35
+
+- Keep a local list of chats interrupted by quota protection across sign-ins. Continue one or all after checking the latest turn.
+
+## 0.28.34
+
+- Compare estimated API value per quota point across cycles, independently of chart grouping and smoothing. Keep balance trends visible below the cost chart.
+
+## 0.28.33
+
+- Compare remaining quota at aligned cycle ages, select ranges in one calendar and stabilize short cost series.
+
+## 0.28.32
+
+- Exempt an individual chat from Chat quota limits for its current login, including prompt hooks, queued tasks and running turns.
+
+## 0.28.31
+
+- Gate new turns after account switches, refresh verified destination quota once, and isolate cycle pauses by login and workspace.
+
+## 0.28.30
+
+- Clarify quota comparison ranges, show weighted costs and sample counts, and add cycle and ranking filters.
+
+## 0.28.29
+
+- Add synced Codex quota reserves with per-cycle pauses, tray controls and a quick toolbox.
+
+## 0.28.28
+
+- Show newer matching Codex desktop quota snapshots in the sidebar without extra network requests. Mark expired inactive periods.
+
+## 0.28.27
+
+- Prepare the default annual cost calendar and 28-day quota intervals ahead of the first view. Recompute forecasts, reset countdowns and scan progress at request time.
+
+## 0.28.26
+
+- Prepare quota history in the background on Windows and macOS. Reuse past records while incorporating live usage, account changes and synced data on first open.
+
+## 0.28.25
+
+- Speed up conversation statistics and quota analytics on Windows and macOS with Rust token counting, quota cycle normalization and batch cost estimates. Reuse unchanged ledger data when switching filters.
+
+## 0.28.24
+
+- Hide the Context Control end-of-turn message when Codex Speed summaries are turned off. Background usage tracking continues.
+
+## 0.28.23
+
+- Keep Windows tray clicks and double-clicks in the popup. Use its Open main window button to open the dashboard.
+
+## 0.28.22
+
+- Keep the Windows tray popup open while MyDockFinder dismisses its icon list. Open it on the display where the icon was clicked.
+
 ## 0.28.21
 
 - Check the installed Codex hook status on Windows and macOS. Enabled reminder switches turn red when a required hook needs review, is disabled or is missing. Settings show the affected events and report budget hook problems separately.

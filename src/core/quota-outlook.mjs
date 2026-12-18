@@ -1,6 +1,6 @@
 import {smoothQuotaChart} from './quota-smoothing.mjs';
 import {quotaCycleOverlay} from './quota-cycle-overlay.mjs';
-import {quotaCostPercentage} from './quota-cost-percentage.mjs';
+import {quotaCostPercentage,groupCostChart} from './quota-cost-percentage.mjs';
 import {HOUR, DAY, WEEK, finite} from './quota-statistics.mjs';
 
 const validPercent = value => finite(value) && value >= 0 && value <= 100;
@@ -11,8 +11,8 @@ const round = value => Math.round(value * 10000) / 10000;
 // The outlook belongs to the current account, independently of whichever
 // historical source is selected for advanced charts. No unknown history is
 // silently joined to a live account to make a prediction appear available.
-export function buildQuotaOutlook(snapshots, {currentScope, pool, now,outlookStart,outlookEnd,outlookOverlayCount=6,outlookSmoothing=0,timeZone='UTC',requests=[]} = {}) {
-  if(![0,3,5,9].includes(outlookSmoothing))throw Error('Invalid smoothing window');
+export function buildQuotaOutlook(snapshots, {currentScope, pool, now,outlookStart,outlookEnd,outlookOverlayCount=6,outlookSmoothing=0,fiveStep=1,weekStep=1,balanceSmoothing=outlookSmoothing,timeZone='UTC',requests=[]} = {}) {
+  if(![0,3,5,9,7].includes(outlookSmoothing))throw Error('Invalid smoothing window');
   if(!Number.isSafeInteger(outlookOverlayCount)||outlookOverlayCount<1||outlookOverlayCount>12)throw Error('Invalid overlay cycle count');
   const custom=outlookStart!=null||outlookEnd!=null;
   if(custom&&(!finite(outlookStart)||!finite(outlookEnd)||outlookEnd<=outlookStart||outlookEnd-outlookStart>366*DAY))throw Error('请选择有效的起止时间，范围不超过一年');
@@ -90,8 +90,12 @@ export function buildQuotaOutlook(snapshots, {currentScope, pool, now,outlookSta
     result.costChart=quotaCostPercentage(custom?rows:cycle,selectedPool==='codex'?requests:[],{role:id,start:result.chart.xMin,end:Math.min(now,result.chart.xMax),timeAxis:result.chart.timeAxis});
     result.costChart.xMax=result.chart.xMax;
     const overlay=quotaCycleOverlay(rows,selectedPool==='codex'?requests:[],{role:id,duration,count:outlookOverlayCount,start:custom?outlookStart:null,end:custom?outlookEnd:null,now,timeZone});
-    result.forecastOverlayChart=overlay.chart;result.overlayChart=smoothQuotaChart(overlay.chart,outlookSmoothing);result.costOverlayChart=smoothQuotaChart(overlay.costChart,outlookSmoothing);
-    result.costChart=smoothQuotaChart(result.costChart,outlookSmoothing);result.comparisonChart=smoothQuotaChart(result.chart,outlookSmoothing);
+    const step=id==='five'?fiveStep:weekStep;
+    if(id==='weekly'&&step>5)throw Error('Invalid weekly quota step');
+    result.forecastOverlayChart=overlay.chart;
+    result.overlayChart=smoothQuotaChart(overlay.chart,balanceSmoothing);
+    result.costOverlayChart=smoothQuotaChart(groupCostChart(overlay.costChart,step),outlookSmoothing);
+    result.costChart=smoothQuotaChart(groupCostChart(result.costChart,step),outlookSmoothing);result.comparisonChart=smoothQuotaChart(result.chart,balanceSmoothing);
     periods.push(result);
   }
   const creditsRows=rows.filter(p=>finite(p.credits)&&p.credits>=0),credit=creditsRows.at(-1);

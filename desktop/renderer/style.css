@@ -199,12 +199,12 @@ input[type=text]{background:#ffffff08;color:inherit;border:1px solid var(--line)
 
 #activation-date{color-scheme:dark;background:#ffffff08;color:var(--text,#eee);border:1px solid #ffffff20;border-radius:12px;padding:10px 12px;font:inherit;max-width:100%}
 /* Native-style settings switches, shared by general and quota settings. */
-.settings-dialog input.switch{appearance:none;-webkit-appearance:none;position:relative;flex-shrink:0;width:38px;height:22px;padding:0;margin:0;border:1px solid #ffffff20;border-radius:99px;background:#444;cursor:pointer;transition:background .18s,border-color .18s}
-.settings-dialog input.switch::before{content:'';position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0005;transition:transform .18s}
-.settings-dialog input.switch:checked{background:#34c759;border-color:#34c759}
-.settings-dialog input.switch:checked::before{transform:translateX(16px)}
-.settings-dialog input.switch:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
-.settings-dialog input.switch:disabled{opacity:.4;cursor:default}
+:is(.settings-dialog,.reserve-panel) input.switch{appearance:none;-webkit-appearance:none;position:relative;flex-shrink:0;width:38px;height:22px;padding:0;margin:0;border:1px solid #ffffff20;border-radius:99px;background:#444;cursor:pointer;transition:background .18s,border-color .18s}
+:is(.settings-dialog,.reserve-panel) input.switch::before{content:'';position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0005;transition:transform .18s}
+:is(.settings-dialog,.reserve-panel) input.switch:checked{background:#34c759;border-color:#34c759}
+:is(.settings-dialog,.reserve-panel) input.switch:checked::before{transform:translateX(16px)}
+:is(.settings-dialog,.reserve-panel) input.switch:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+:is(.settings-dialog,.reserve-panel) input.switch:disabled{opacity:.4;cursor:default}
 
 .sidebar-account-name span{flex:1;min-width:0}
 .sidebar-account-switch{flex:0 0 22px;display:flex;align-items:center;justify-content:center;width:22px;height:18px;border:0;border-radius:5px;background:transparent;padding:0;color:var(--muted);font-size:14px;line-height:1;font-weight:500}
@@ -253,7 +253,7 @@ input[type=text]{background:#ffffff08;color:inherit;border:1px solid var(--line)
 
 .reminder-experiment summary{cursor:pointer}.reminder-experiment-body{padding-top:16px}.reminder-editor{width:100%;min-height:150px;resize:vertical;font-family:Consolas,monospace;font-size:12px;line-height:1.6}.reminder-frequency{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.reminder-frequency input{width:100%}.reminder-fields{overflow-wrap:anywhere;line-height:2}.reminder-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto;padding:14px;background:#0003;border-radius:10px;font:12px/1.6 Consolas,monospace}
 
-.budget-context-options:empty{display:none}.budget-context-actions{margin-inline-start:auto;flex-shrink:0;white-space:nowrap}
+.budget-context-options{flex-wrap:wrap;row-gap:8px}.chat-reserve-toggle{white-space:nowrap}.budget-context-options:empty{display:none}.budget-context-actions{margin-inline-start:auto;flex-shrink:0;white-space:nowrap}
 .context-log-dialog{width:min(540px,90vw);max-height:75vh;padding:20px;color:inherit;background:var(--panel,#202020);border:1px solid var(--line);border-radius:16px}
 .context-log-dialog::backdrop{background:#0008}
 .context-log-list{max-height:50vh;overflow:auto;padding:0;list-style:none}
@@ -281,7 +281,170 @@ input[type=text]{background:#ffffff08;color:inherit;border:1px solid var(--line)
 }
 .model-notice:hover { background:#174dbb; }
 
-.settings-dialog input.switch.hook-blocked:checked,
+:is(.settings-dialog,.reserve-panel) input.switch.hook-blocked:checked,
 .queue-monitor-switch input.switch.hook-blocked:checked{background:#d93636;border-color:#d93636}
 .hook-warning{color:#ff7973;line-height:1.5;overflow-wrap:anywhere}
 @media(prefers-color-scheme:light){.hook-warning{color:#b32322}}
+
+/* Shared quota controls in the tray, settings and quick tools. */
+.reserve-panel{padding:10px 12px;border:1px solid var(--line);border-radius:14px;background:#ffffff03;display:grid;gap:8px;font-size:12px;flex:none}
+.reserve-panel .row{gap:6px;min-width:0}
+.reserve-panel label.tiny{font-size:10px;color:#bbb}
+.reserve-panel .switch{zoom:.8}
+.reserve-periods{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:14px}
+.reserve-period{display:grid;gap:6px;min-width:0}
+.reserve-period.hit strong,.reserve-tool.hit .reserve-launch{color:#ffbf69}
+.reserve-period input[type=range]{appearance:none;cursor:pointer;min-width:0;width:100%;flex:1;padding:0;margin:0;height:22px;background:transparent;border:0}
+.reserve-period input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:9px;background:linear-gradient(90deg,var(--blue) var(--fill),#454545 var(--fill))}
+.reserve-period input[type=range]::-webkit-slider-thumb{appearance:none;width:16px;height:16px;margin-top:-5px;border-radius:50%;background:linear-gradient(#fff,#e0e0e0);box-shadow:0 1px 4px #0008;transition:scale .14s}
+.reserve-period input[type=range]:active::-webkit-slider-thumb{scale:1.18}
+.reserve-input{display:flex;align-items:center;background:#161616;border:1px solid var(--line);border-radius:7px;padding:2px 5px;color:var(--muted);font-size:11px}
+.reserve-input:focus-within{border-color:var(--blue)}
+.reserve-input input[type=number]{width:28px;min-width:0;text-align:center;font:inherit;color:white;padding:2px 0;background:none;border:none;outline:0}
+.reserve-input input::-webkit-inner-spin-button{appearance:none}
+.reserve-panel p{margin:0;line-height:1.6}
+.reserve-tool{position:fixed;z-index:24;bottom:20px;right:22px}
+.reserve-tool[hidden]{display:none}
+.reserve-launch{display:grid;place-items:center;width:42px;height:42px;padding:0;border-radius:15px;background:#303030;border:1px solid #ffffff25;box-shadow:0 5px 20px #0005;color:#ddd;transition:transform .2s,background .2s}
+.reserve-launch:hover{transform:translateY(-2px);background:#414141}
+.reserve-tool.open .reserve-launch{color:white;background:var(--blue)}
+.reserve-pop{position:absolute;bottom:52px;right:0;width:min(372px,calc(100vw - 44px));border-radius:20px;padding:12px;background:#252525f7;border:1px solid #ffffff20;box-shadow:0 18px 46px #0007;transform-origin:100% 100%;opacity:0;transform:translate(6px,12px) scale(.55);visibility:hidden;transition:transform .2s ease-in,opacity .16s,visibility .2s}
+.reserve-title{font-size:13px;font-weight:600;margin:2px 4px 10px}
+.reserve-tool.open .reserve-pop{opacity:1;visibility:visible;transform:none;transition:transform .46s cubic-bezier(.18,1.46,.32,1),opacity .16s}
+@media(prefers-reduced-motion:reduce){.reserve-tool *{transition:none!important}}
+
+/* Analytics surfaces share the report palette and adapt independently of the shell. */
+.quota-analytics{--surface:#242424;--raised:#303030;--muted:#aaaeb6;--ink:#eee;--accent:#91b8ff;--line:#ffffff16;color:var(--ink);font-variant-numeric:tabular-nums}
+.quota-analytics :is(.qa-card,.qa-outlook-card){border:1px solid var(--line);border-radius:16px;background:var(--surface);padding:18px;transition:border-color .16s}
+.quota-analytics :is(.qa-card,.qa-outlook-card):hover{border-color:color-mix(in srgb,var(--blue) 36%,var(--line))}
+.quota-analytics .qa-outlook-card{background:linear-gradient(115deg,color-mix(in srgb,var(--blue) 12%,var(--surface)),var(--surface) 78%)}
+.qa-outlook-metrics>div{padding:12px;border-radius:12px;background:color-mix(in srgb,var(--surface) 65%,transparent)}
+.quota-analytics .qa-card h2{font-size:15px;font-weight:600;color:var(--ink)}
+.quota-analytics :is(select,input[type=datetime-local]){background:var(--raised);color:var(--ink);border:1px solid var(--line);border-radius:8px;max-width:100%}
+.quota-analytics :is(select,input):focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.qa-range-bar,.qa-sample{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;font-size:12px;color:var(--muted);margin:12px 0}
+.qa-range-bar{padding:10px 12px;background:var(--raised);border-radius:12px}
+.qa-range-bar .compact-date-range.qa-outlook-range{margin:0;flex-wrap:wrap;justify-content:flex-start;gap:6px}
+.qa-range-bar strong,.qa-sample b{color:var(--accent);font-weight:600}
+.qa-sample b{font-size:15px}
+.qa-sample span:last-child{margin-left:auto}
+.qa-card [data-qa-week]{max-width:min(340px,50cqw)}
+.qa-card .qa-chart-footer .qa-legend{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:11px}
+.qa-card .qa-legend span{padding:4px 8px;border-radius:7px;background:var(--raised)}
+.qa-card .qa-legend span:hover,.qa-card tbody tr:hover{background:color-mix(in srgb,var(--blue) 12%,var(--surface))}
+.qa-card .qa-axis text{fill:var(--muted)}
+.qa-card .qa-hover-guide line{stroke:var(--muted)}
+@media(prefers-color-scheme:light){
+ .quota-analytics{color-scheme:light;--surface:#fff;--raised:#eff3f8;--ink:#1d2736;--muted:#576779;--line:#22334820;--accent:#225cc4;background:#f4f6fa;padding:16px;border-radius:18px}
+ .quota-analytics :is(h1,h2,h3,strong,button,.qa-help div,.qa-tabs,.qa-outlook-verdict){color:var(--ink)}
+ .quota-analytics :is(button,.qa-help div,.qa-tabs){background:var(--raised)}
+ .quota-analytics .qa-tabs button.active{background:#d9e7ff;color:var(--accent)}
+}
+
+.qa-filters{padding:15px 16px;border-radius:16px;background:var(--surface);border:1px solid var(--line);align-items:flex-end}
+.qa-filters label{flex:1;min-width:130px}
+.qa-filters select{width:100%;max-width:none}
+#qa-days{display:grid;gap:6px;color:var(--muted);font-size:11px}
+#qa-days .qa-tabs{margin:0}
+.qa-history-range{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;color:var(--muted);font-size:12px;margin-top:-10px}
+.quota-analytics .qa-metric{position:relative;padding:18px 16px;border-radius:16px;overflow:hidden}
+.qa-metric:before{content:"";position:absolute;inset:18px auto auto 0;height:16px;width:3px;border-radius:0 4px 4px 0;background:var(--blue)}
+.qa-metric:nth-child(2):before{background:#9c82eb}
+.qa-metric:nth-child(3):before{background:#42b99c}
+.qa-metric:nth-child(4):before{background:#dba451}
+.qa-metric span{font-size:12px}
+.qa-metric strong{font-size:26px;font-weight:600;letter-spacing:-.4px}
+.qa-empty{flex-direction:column;gap:8px;background:var(--raised);border-radius:12px;min-height:128px}
+.qa-empty small{font-size:11px}
+.qa-range-bar button,.qa-range-bar input[type=date],.qa-date-detail summary{font-size:12px;border-radius:8px;padding:7px 10px;background:var(--surface);color:var(--ink);border:1px solid var(--line);cursor:pointer}
+.qa-range-bar button:hover,.qa-date-detail summary:hover{color:var(--accent);border-color:var(--accent)}
+.qa-range-bar button:disabled{opacity:.4;cursor:default}
+.qa-date-detail{margin-left:auto}
+.qa-date-detail[open]{flex-basis:100%}
+.qa-date-detail summary{width:max-content}
+.qa-date-detail .compact-date-range.cost-date-controls{justify-content:flex-start;flex-wrap:wrap;gap:8px}
+.qa-card tbody tr[hidden]{display:none}
+.qa-card table th{font-weight:500;color:var(--muted)}
+.qa-card table td.num{font-variant-numeric:tabular-nums;color:var(--accent)}
+.qa-card table tbody{counter-reset:rank}
+.qa-card table tbody tr{counter-increment:rank}
+.qa-card table tbody td:first-child:before{content:counter(rank);display:inline-block;min-width:22px;color:var(--muted)}
+.qa-card table tbody tr:nth-child(-n+3) td:first-child:before{font-weight:700;color:var(--accent)}
+@media(max-width:800px){.quota-analytics .qa-grid{grid-template-columns:minmax(0,1fr)}.qa-overview{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.qa-icon{width:24px;height:24px;flex:none;padding:4px;border-radius:7px;background:color-mix(in srgb,var(--blue) 15%,transparent);color:var(--accent)}
+.qa-month-labels{display:grid;grid-auto-columns:14px;gap:4px;grid-template-rows:18px;font-size:10px;color:var(--muted);width:max-content}
+.qa-date-detail:not([open])>.cost-date-controls{display:none}
+.quota-analytics .qa-chart-options{flex-wrap:wrap;min-width:0}
+.quota-analytics .qa-card>header{align-items:center}
+@media(prefers-color-scheme:light){
+ .quota-analytics .cost-cell.empty{background:#e6eaf1}
+ .quota-analytics .cost-cell.unknown{background:repeating-linear-gradient(45deg,#dde2ed,#dde2ed 3px,#afb8c9 3px,#afb8c9 5px)}
+ .quota-analytics .cost-cell:not(.empty,.unknown){background:color-mix(in srgb,#128053 calc(var(--heat)*100%),#ecfaf4)}
+}
+
+@supports (appearance:base-select){
+ .quota-analytics select,.quota-analytics select::picker(select){appearance:base-select}
+ .quota-analytics select::picker(select){background:var(--raised);color:var(--ink);border:1px solid var(--line);border-radius:13px;padding:5px;box-shadow:0 12px 36px #0004;margin-block:5px;max-height:320px}
+ .quota-analytics option{padding:8px 12px;border-radius:8px;cursor:pointer;font-size:12px}
+ .quota-analytics option:is(:hover,:focus,:checked){background:color-mix(in srgb,var(--blue) 20%,var(--raised));color:var(--accent)}
+}
+.qa-calendar{width:min(334px,92vw);border-radius:18px;padding:17px;color:var(--ink);background:var(--surface);border:1px solid var(--line);box-shadow:0 16px 44px #0006}
+.qa-calendar::backdrop{background:#0005}
+.qa-calendar header,.qa-calendar footer{display:flex;align-items:center;justify-content:space-between}
+.qa-calendar header button{font-size:18px}
+.qa-calendar :is(button,input){background:var(--raised);color:inherit;border-radius:9px;border:0;padding:7px 11px}
+.qa-calendar details{font-size:12px;margin-bottom:14px;color:var(--muted)}
+.qa-calendar summary{cursor:pointer;margin-bottom:8px}
+.qa-calendar p{font-size:12px;color:var(--accent);min-height:16px}
+.qa-days-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;text-align:center;margin:12px 0}
+.qa-days-grid span{font-size:11px;color:var(--muted);padding:6px 0}
+.qa-days-grid button{background:transparent;padding:0;height:35px;font-variant-numeric:tabular-nums}
+.qa-days-grid button.inside{background:color-mix(in srgb,var(--blue) 20%,transparent)}
+.qa-calendar button:not(:disabled):hover,.qa-days-grid button.edge{background:var(--blue);color:white}
+.qa-calendar button:disabled{opacity:.27}
+.quota-analytics button[data-range-picker]{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;white-space:normal;font-size:12px}
+.qa-cycle-bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:4px 12px;margin:10px 0 16px}
+.qa-cycle-bars>div{display:flex;align-items:center;gap:8px;border-radius:8px;padding:7px 9px;background:var(--raised);font-size:11px}
+.qa-cycle-bars>div:is(:hover,:focus){outline:1px solid var(--accent)}
+.qa-cycle-bars i{flex:1;background:var(--line);height:5px;border-radius:5px}
+.qa-cycle-bars b{display:block;height:100%;border-radius:5px}
+.qa-cycle-bars strong{min-width:45px;text-align:right}
+.qa-compare .qa-sample strong{color:var(--ink);font-weight:500}
+
+.qa-value-history{margin-top:16px;border-top:1px solid var(--line);padding-top:14px}
+.qa-value-history h3{font-size:14px;margin:0}
+.qa-value-history p{font-size:11px;color:var(--muted);margin:8px 0}
+.qa-value-history table{white-space:nowrap}
+.qa-value-history td:not(:first-child),.qa-value-history th:not(:first-child){text-align:right}
+.qa-value-history tbody tr:first-child{background:color-mix(in srgb,var(--blue) 9%,transparent)}
+.qa-card .qa-value-history table tbody td:first-child:before{display:none}
+
+.qa-value-bar{display:inline-block;min-width:106px;background:linear-gradient(to right,color-mix(in srgb,var(--blue) 20%,transparent) var(--value),transparent var(--value));padding:4px 8px;border-radius:5px}
+.interruptions{display:grid;gap:6px;min-width:0;border-top:1px solid var(--line);padding-top:8px}
+.interruptions button.small{font-size:11px;padding:4px 8px;min-height:24px;white-space:nowrap;flex:none}
+.interruptions button[data-dismiss=true]{background:transparent;color:var(--muted)}
+.interruptions>.row button{background:var(--blue);color:white}
+.interrupt-scroll{max-height:140px;overflow:auto;scrollbar-width:thin}
+.interrupt-item{padding:5px 0;display:grid;gap:2px;overflow-wrap:anywhere}
+.interrupt-item+.interrupt-item{border-top:1px solid var(--line)}
+.interrupt-item .truncate{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tray-shell .interrupt-scroll{max-height:min(110px,18vh)}
+.tray-shell .reserve-panel{max-height:45vh;overflow:auto}
+.reserve-pop{max-height:calc(100vh - 104px);overflow:auto}
+.reserve-launch[data-count]::after{content:attr(data-count);position:absolute;top:-5px;right:-5px;background:var(--blue);color:white;border-radius:12px;min-width:18px;padding:2px 4px;font-size:10px}
+
+/* Tray quota leaves room for chats even with two active periods. */
+.tray-shell .quota-panel.compact{display:grid;gap:7px;margin:0;padding:8px 12px;border-radius:14px;flex:none}
+.tray-shell .quota-panel.compact>.row{gap:8px}
+.tray-shell .quota-panel.compact h2{white-space:nowrap}
+.tray-shell .quota-panel.compact [data-quota-sync-status]{margin-left:auto;font-size:10px;min-width:0}
+.tray-shell .quota-panel.compact button{padding:2px 7px;min-height:21px;white-space:nowrap}
+.tray-shell .quota-panel.compact p{margin:0}
+.tray-quota-periods{display:grid;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column;gap:14px}
+.tray-quota-periods .quota-window{gap:4px;min-width:0}
+.tray-quota-periods .quota-reset{display:flex;flex-flow:row nowrap;justify-content:space-between;gap:4px;white-space:nowrap}
+.tray-quota-periods .quota-meter{height:4px}
+.interruptions.empty-list{gap:0;padding-top:7px}
+.interruptions .interrupt-item{padding:4px 0;gap:0}
+.interruptions .interrupt-item .error{margin:3px 0}

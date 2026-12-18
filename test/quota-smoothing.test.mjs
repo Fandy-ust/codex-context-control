@@ -9,3 +9,15 @@ test('smoothing limits its window and rejects unsupported options',()=>{
  const result=smoothQuotaChart({points:[0,3,6,9].map((y,x)=>({x,y,series:'a'}))},3);
  assert.equal(result.points[3].y,6);assert.throws(()=>smoothQuotaChart({points:[]},4),/Invalid smoothing/);
 });
+
+test('seven-point median borrows neighbours only inside a continuous run',()=>{
+ const chart={points:[1.96,.026,.14,.16,.19,.18,.16,2.7].map((y,x)=>({x,y,segment:x<7?'a':'b'}))};
+ const {points}=smoothQuotaChart(chart,7);
+ assert.equal(points[0].y,.16);assert.equal(points[0].rawY,1.96);
+ assert.equal(points[7].y,2.7);assert.equal(points[7].windowSize,1);
+});
+
+test('cycle balance smoothing keeps endpoints, constant slopes and separate segments',()=>{
+ const chart={comparison:[],points:[90,80,70,60,5].map((y,x)=>({x,y,segment:x===4?'b':'a'}))};
+ assert.deepEqual(smoothQuotaChart(chart,5).points.map(p=>p.y),[90,80,70,60,5]);
+});

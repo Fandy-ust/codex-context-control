@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import {brotliCompressSync} from 'node:zlib';
+import {readDesktopQuota,createDesktopQuotaReader} from '../src/desktop-quota-cache.mjs';
+import {sidebarQuotaState} from '../src/quota-display.mjs';
+import {sidebarAccounts} from '../desktop/renderer/sidebar-quota.mjs';
+
+const profile={id:'one',workspace:'ws',email:'a@example.test'};
+const now=1800000000000;
+test('local desktop block cache checks workspace, email, timestamp, encoding and torn writes',async t=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'desktop-quota-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const buffer=Buffer.alloc(8192+256*4),entry=buffer.subarray(8192);
+ buffer.writeUInt32LE(0xc104cac3);
+ const key='1/0/_dk_https://chatgpt.com https://chatgpt.com https://chatgpt.com/backend-api/wham/usage';
+ entry.write(key,96);entry.writeUInt32LE(key.length,32);
+ const header=Buffer.from('HTTP/1.1 200\0date:'+new Date(now).toUTCString()+'\0content-type:application/json\0content-encoding:br\0');
+ const body=brotliCompressSync(JSON.stringify({account_id:'ws',email:profile.email,ignored:'sensitive',rate_limit:{primary_window:{used_percent:17,limit_window_seconds:18000,reset_at:now/1000+3600,reset_after_seconds:3600}}}));
+ header.copy(entry,256);body.copy(entry,512);
+ entry.writeUInt32LE(header.length,40);entry.writeUInt32LE(body.length,44);
+ entry.writeUInt32LE(0xa0010001,56);entry.writeUInt32LE(0xa1010002,60);
+ const save=()=>writeFile(path.join(dir,'data_1'),buffer);
+ await save();
+ const value=await readDesktopQuota(profile,dir,now);
+ assert.equal(value.buckets[0].primary.remainingPercent,83);
+ assert.equal(value.updatedAt,now);
+ assert.doesNotMatch(JSON.stringify(value),/sensitive|example/);
+ for(const change of [{workspace:'wrong'},{email:'wrong'}])assert.equal(await readDesktopQuota({...profile,...change},dir,now),null);
+ assert.equal(await readDesktopQuota(profile,dir,now+90000000),null);
+ entry.writeUInt32LE(999999,44);await save();assert.equal(await readDesktopQuota(profile,dir,now),null);
+});
+test('reading is throttled and late responses cannot cross logins',async()=>{
+ let calls=0;
+ const reader=createDesktopQuotaReader(async p=>{calls++;return {id:p.id};});
+ reader(profile);reader(profile);
+ const other={...profile,id:'two'};
+ assert.equal(reader(other),null);
+ await new Promise(r=>setImmediate(r));
+ assert.equal(reader(other),null);
+ await new Promise(r=>setImmediate(r));
+ assert.equal(reader(other).id,'two');assert.equal(calls,2);
+});
+test('only a newer local snapshot overrides sidebar display, never automation state',()=>{
+ const desktopSnapshot={id:'one',updatedAt:now,buckets:[{id:'codex',primary:{remainingPercent:83,windowDurationMins:300}}]};
+ const quota={desktopSnapshot,accounts:[{loginId:'one',label:'A',awaitingQuota:true},{loginId:'two',label:'B',current:true,buckets:[{id:'codex',primary:{remainingPercent:12,resetsAt:1,windowDurationMins:300}}]}]};
+ const html=sidebarAccounts({quota:{...quota,sidebarView:sidebarQuotaState(quota)},t:(zh,en)=>en,escape:String});
+ assert.match(html,/83%/);assert.match(html,/Expired/);assert.doesNotMatch(html,/12%/);
+ assert.equal(quota.accounts[1].current,true);assert.equal(quota.buckets,undefined);
+ quota.updatedAt=now+1;assert.equal(sidebarQuotaState(quota),quota);
+});

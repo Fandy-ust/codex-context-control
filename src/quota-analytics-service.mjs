@@ -82,6 +82,7 @@ export function createQuotaAnalyticsService({home = root, historyHome = codexHom
     syncSettings:params=>call('sync-settings',params),
     syncExport:params=>call('sync-export',params),
     syncImport:params=>call('sync-import',params),
+    warm: () => call('warm'),
     scan: params => scanPending ||= call('scan',params).finally(() => {scanPending = null;}),
     report: params => {
       const key = JSON.stringify(params || {});

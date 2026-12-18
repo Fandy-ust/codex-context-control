@@ -36,7 +36,7 @@ struct QuotaSidebarView:View {
         return hint
     }
     var body:some View {
-        let allAccounts=model.quota?.accounts ?? []
+        let allAccounts=model.quota?.sidebarView?.accounts ?? model.quota?.accounts ?? []
         let accounts=allAccounts.filter{$0.showQuota != false}.sorted{$0.current && !$1.current}
         let showFallback=allAccounts.allSatisfy{$0.awaitingQuota==true} && model.quota?.buckets.isEmpty==false
         let maxHeight=max(139,min(287,availableHeight-540))
@@ -89,7 +89,7 @@ struct QuotaSidebarAccountRow:View {
     @ObservedObject var model:Controller
     var account:QuotaAccount?=nil
     var open:()->Void
-    private var bucket:QuotaBucket?{guard let account else{return model.selectedQuota};if account.current,let selected=model.selectedQuota{return selected};return account.buckets.first{$0.id==model.selectedQuotaID} ?? account.buckets.first}
+    private var bucket:QuotaBucket?{guard let account else{return model.selectedQuota};if account.current,model.quota?.sidebarView == nil,let selected=model.selectedQuota{return selected};return account.buckets.first{$0.id==model.selectedQuotaID} ?? account.buckets.first}
     private var baseline:CreditBaseline?{guard let account,!account.current else{return model.selectedCreditBaseline};guard let id=bucket?.id else{return nil};return account.creditBaselines?[id] ?? nil}
     private var stale:Bool{account?.current==false ? false:!model.serviceAvailable || model.quota?.presentationStale != false}
     private var windows:[QuotaWindow]{[bucket?.primary,bucket?.secondary].compactMap{$0}.sorted{($0.windowDurationMins ?? 0)<($1.windowDurationMins ?? 0)}}
@@ -106,10 +106,14 @@ struct QuotaSidebarAccountRow:View {
                 Button(action:open){HStack(spacing:6){
                     if windows.isEmpty {Text(L("额度暂不可用")).font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:44)}
                     ForEach(Array(windows.enumerated()),id:\.offset){_,window in
+                        if account?.current == false, let reset=window.resetsAt, Double(reset)<=timeline.date.timeIntervalSince1970 {
+                            VStack {Text(quotaPeriod(window));Text(L("记录已过期"))}.font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:44)
+                        } else {
                         VStack(spacing:3){
                             HStack(spacing:4){Text(quotaPeriod(window)).foregroundStyle(.secondary);Text("\(Int(window.remainingPercent.rounded()))%").fontWeight(.semibold).monospacedDigit()}.font(.system(size:11))
                             if let reset=window.resetsAt{HStack(spacing:3){Text(Date(timeIntervalSince1970:Double(reset)),format:window.windowDurationMins==300 ? .dateTime.hour().minute():.dateTime.month(.twoDigits).day().hour().minute());Text(compactCountdown(reset,now:timeline.date))}.font(.system(size:9)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)}else{Text(L("重置时间暂不可用")).font(.system(size:9)).foregroundStyle(.secondary)}
                         }.padding(.horizontal,8).frame(maxWidth:.infinity).frame(height:44).background(QuotaProgressBorder(remaining:window.remainingPercent,stale:stale))
+                        }
                     }
                 }.frame(maxWidth:.infinity).contentShape(Rectangle())}.buttonStyle(.plain).help(account?.current == false ? L("账户剩余额度") : quotaSyncLabel(model.quota,available:model.serviceAvailable))
             }

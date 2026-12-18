@@ -1,4 +1,4 @@
-import {DAY} from './quota-statistics.mjs';
+import {DAY,localHourReader} from './quota-statistics.mjs';
 
 export const COST_PERIODS = ['day', 'week', 'month', 'year'];
 const dateKey = at => new Date(at).toISOString().slice(0, 10);
@@ -30,27 +30,33 @@ export function validCostRange(period, start, end, timeZone, now = Date.now()) {
 
 // Costs come from the existing API price estimator in the worker layer.
 export function tokenCostCalendar(requests, {now, timeZone, model = '', costDate = '', costStart, costEnd, costPeriod}) {
-  const format = new Intl.DateTimeFormat('en-CA', {timeZone, year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', hourCycle:'h23'});
-  const parts = at => Object.fromEntries(format.formatToParts(at).map(p=>[p.type,p.value]));
-  const key = p => `${p.year}-${p.month}-${p.day}`;
-  const today = key(parts(now));
+  const parts = localHourReader(timeZone);
+  const today = parts(now).date;
   const customRange=Number.isFinite(costStart)&&Number.isFinite(costEnd);
-  const selectedDate=costPeriod&&customRange?key(parts(costStart)):costDate||today;
-  const lastDate=customRange?key(parts(Math.min(now,costEnd-1))):selectedDate;
+  const selectedDate=costPeriod&&customRange?parts(costStart).date:costDate||today;
+  const lastDate=customRange?parts(Math.min(now,costEnd-1)).date:selectedDate;
   const blank = date => ({date, tokens:0, requests:0, priced:0, unpriced:0, usd:null});
   const firstDate = costPeriod
-    ? (customRange ? key(parts(costStart)) : costPeriodDates(costPeriod, lastDate).start)
-    : (customRange ? [shiftDays(lastDate, -364), key(parts(costStart))].sort().at(-1) : shiftDays(lastDate, -364));
+    ? (customRange ? parts(costStart).date : costPeriodDates(costPeriod, lastDate).start)
+    : (customRange ? [shiftDays(lastDate, -364), parts(costStart).date].sort().at(-1) : shiftDays(lastDate, -364));
   const dayCount = Math.round((Date.parse(lastDate) - Date.parse(firstDate)) / DAY) + 1;
   const daily = Array.from({length:dayCount}, (_, i) => blank(shiftDays(firstDate, i)));
   const byDate = new Map(daily.map(p=>[p.date,p]));
   const hourly = Array.from({length:24},(_,hour)=>({...blank(selectedDate),hour}));
   const add = (p,r) => {p.tokens+=r.input+r.output;p.requests++;if(Number.isFinite(r.usd)&&r.usd>=0){p.usd=(p.usd??0)+r.usd;p.priced++;}else p.unpriced++;};
+  // Leave a full day on either side for local offsets. Only format
+  // timestamps that can contribute to the calendar or selected hour.
+  const earliest = Math.min(Date.parse(firstDate), Date.parse(selectedDate)) - DAY;
+  const latest = Math.max(Date.parse(lastDate), Date.parse(selectedDate)) + 2 * DAY;
+  let minute, local;
   const seen = new Set();
   for(const r of requests){
     if(seen.has(r.id)||!Number.isFinite(r.at)||r.at>now||!Number.isSafeInteger(r.input)||r.input<0||!Number.isSafeInteger(r.output)||r.output<0||model&&(r.model||'未识别模型')!==model)continue;
     seen.add(r.id);if(customRange&&(r.at<costStart||r.at>=costEnd))continue;
-    const p=parts(r.at),date=key(p),day=byDate.get(date);if(day)add(day,r);
+    if (r.at < earliest || r.at >= latest) continue;
+    const bucket = Math.floor(r.at / 60000);
+    if (bucket !== minute) {minute = bucket; local = parts(r.at);}
+    const p=local,date=p.date,day=byDate.get(date);if(day)add(day,r);
     if(date===selectedDate)add(hourly[Number(p.hour)],r);
   }
   const months=new Map();

@@ -37,16 +37,65 @@ private struct CompactQuotaDateRange:View {
     @Binding var start:Date;@Binding var end:Date
     let onApply:()->Void;let onReset:()->Void
     var validateEveryEdit=false
-    var body:some View {
-        HStack(spacing:6){
-            Spacer(minLength:0)
-            DatePicker(L("开始"),selection:Binding(get:{start},set:{start=$0;applyIfValid()}),displayedComponents:[.date,.hourAndMinute]).labelsHidden().datePickerStyle(.field).fixedSize().help(L("开始"))
-            Text("–").foregroundStyle(.secondary)
-            DatePicker(L("结束"),selection:Binding(get:{end},set:{end=$0;applyIfValid()}),displayedComponents:[.date,.hourAndMinute]).labelsHidden().datePickerStyle(.field).fixedSize().help(L("结束"))
-            Button(action:onReset){Image(systemName:"arrow.uturn.backward")}.buttonStyle(.borderless).help(L("清除范围"))
-        }.font(.caption2).controlSize(.small)
+    @State private var showing=false
+    @State private var first:Date?
+    @State private var month=Date()
+    @State private var fromTime=Date()
+    @State private var toTime=Date()
+    private var cal:Calendar{Calendar.current}
+    private var monthStart:Date{cal.dateInterval(of:.month,for:month)?.start ?? month}
+    private var offset:Int{(cal.component(.weekday,from:monthStart)-cal.firstWeekday+7)%7}
+    private func choose(_ day:Date){
+        guard let initial=first else{first=day;return}
+        let a=cal.date(bySettingHour:cal.component(.hour,from:fromTime),minute:cal.component(.minute,from:fromTime),second:0,of:min(initial,day)) ?? day
+        let b=(cal.date(bySettingHour:cal.component(.hour,from:toTime),minute:cal.component(.minute,from:toTime),second:0,of:max(initial,day)) ?? day).addingTimeInterval(60)
+        guard b>a,b.timeIntervalSince(a)<=366*86400 else{first=nil;return}
+        start=a;end=b;showing=false;onApply()
     }
-    private func applyIfValid(){if validateEveryEdit || (end>start && end.timeIntervalSince(start)<=366*86400){onApply()}}
+    var body:some View {
+        HStack{
+            Button{
+                first=nil;month=end.addingTimeInterval(-60)
+                fromTime=cal.startOfDay(for:Date())
+                toTime=cal.date(bySettingHour:23,minute:59,second:0,of:Date()) ?? Date()
+                showing=true
+            }label:{
+                Image(systemName:"calendar")
+                if cal.startOfDay(for:start)==start && cal.startOfDay(for:end)==end{
+                    Text(start,style:.date);Text("→");Text(end.addingTimeInterval(-60),style:.date)
+                }else{Text(start.formatted()+" → "+end.formatted())}
+            }.popover(isPresented:$showing){picker}
+            Button(action:onReset){Image(systemName:"arrow.uturn.backward")}.help(L("清除范围"))
+        }.controlSize(.small)
+    }
+    private var picker:some View{
+        VStack(spacing:12){
+            HStack{
+                Button("‹"){month=cal.date(byAdding:.month,value:-1,to:monthStart) ?? month}
+                Spacer();Text(month.formatted(.dateTime.year().month(.wide))).bold();Spacer()
+                Button("›"){month=cal.date(byAdding:.month,value:1,to:monthStart) ?? month}
+            }
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:7)){
+                ForEach(0..<7,id:\.self){i in Text(cal.shortWeekdaySymbols[(i+cal.firstWeekday-1)%7]).foregroundStyle(.secondary)}
+                ForEach(0..<offset,id:\.self){_ in Color.clear.frame(height:28)}
+                ForEach(0..<(cal.range(of:.day,in:.month,for:month)?.count ?? 0),id:\.self){i in
+                    if let day=cal.date(byAdding:.day,value:i,to:monthStart){
+                        Button{choose(day)}label:{
+                            Text(String(i+1)).frame(width:32,height:28)
+                                .background(first==day ? Color.accentColor.opacity(0.45):Color.primary.opacity(0.04),in:RoundedRectangle(cornerRadius:7))
+                        }.buttonStyle(.plain).disabled(validateEveryEdit && day>Date())
+                    }
+                }
+            }
+            if let first{Text(first.formatted(date:.abbreviated,time:.omitted)+" → "+L("选择结束日"))}else{Text(L("选择开始日，再选结束日（含当天）"))}
+            DisclosureGroup(L("指定时分（默认全天）")){
+                HStack{
+                    DatePicker(L("开始"),selection:$fromTime,displayedComponents:.hourAndMinute)
+                    DatePicker(L("结束"),selection:$toTime,displayedComponents:.hourAndMinute)
+                }
+            }
+        }.padding(16).frame(width:320)
+    }
 }
 private struct TokenCostCalendarView:View {
     let calendar:TokenCostCalendar
@@ -56,6 +105,17 @@ private struct TokenCostCalendarView:View {
     var onApply:()->Void;var onReset:()->Void
     @State private var hovered:TokenCostCalendar.Entry?
     @State private var pointer:CGPoint?
+    private var until:Date{Calendar.current.startOfDay(for:end.addingTimeInterval(-1))}
+    private func move(to target:Date){
+        let day=Calendar.current.startOfDay(for:min(Date(),target))
+        start=costStartDate(period,endingOn:day)
+        end=Calendar.current.date(byAdding:.day,value:1,to:day) ?? day
+        onApply()
+    }
+    private func step(_ direction:Int){
+        let stride=period=="year" ? 365:period=="week" ? 7:1
+        if let date=Calendar.current.date(byAdding:period=="month" ? .month:.day,value:direction*stride,to:until){move(to:date)}
+    }
     private var values:[TokenCostCalendar.Entry] {
         if let reportedPeriod=calendar.period {
             guard reportedPeriod==period else{return []}
@@ -76,11 +136,29 @@ private struct TokenCostCalendarView:View {
     var body:some View {
         VStack(alignment:.leading,spacing:16){
             HStack{Text(L("Token 费用日历")).font(.headline);Spacer();Picker(L("图表类型"),selection:$mode){Text(L("热力图")).tag("heatmap");Text(L("折线图")).tag("line")}.pickerStyle(.segmented).frame(width:180);Picker(L("费用时间范围"),selection:$period){Text(L("日")).tag("day");Text(L("周")).tag("week");Text(L("月")).tag("month");Text(L("年")).tag("year")}.pickerStyle(.segmented).frame(width:230)}
+            HStack{
+                Button(L("上一期")){step(-1)}
+                CompactQuotaDateRange(start:$start,end:$end,onApply:onApply,onReset:onReset,validateEveryEdit:true)
+                Button(L("下一期")){step(1)}.disabled(Calendar.current.isDateInToday(until))
+                Button(L("回到今天")){onReset()}
+            }.controlSize(.small)
             HStack(alignment:.firstTextBaseline){Text(L("估算费用"));Text(values.contains{$0.priced>0} ? String(format:"≈ $%.2f",values.reduce(0){$0+($1.usd ?? 0)}):"—").font(.title2).monospacedDigit();Text("USD · "+L("无法计价")+": \(values.reduce(0){$0+$1.unpriced})").font(.caption).foregroundStyle(.secondary)}
             Group {
                 if mode=="line" {if values.contains(where:{$0.priced>0}){costLine.frame(height:210)}else{Text(L("暂无可计价记录")).foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:210)}}
                 else if period=="year" {
-                    ScrollView(.horizontal){LazyHGrid(rows:Array(repeating:GridItem(.fixed(14),spacing:4),count:7),spacing:4){ForEach(0..<offset,id:\.self){_ in Color.clear.frame(width:14,height:14)};ForEach(values){p in cell(p).frame(width:14,height:14)}}.padding(.vertical,4)}
+                    ScrollView(.horizontal){
+                        VStack(alignment:.leading,spacing:4){
+                            ZStack(alignment:.leading){
+                                Color.clear.frame(width:CGFloat((values.count+offset+6)/7)*18,height:14)
+                                ForEach(Array(values.enumerated()),id:\.offset){i,p in
+                                    if p.date.hasSuffix("-01") && values.count-i>=10{
+                                        Text(String(p.date.dropFirst(5).prefix(2))).font(.caption2).foregroundStyle(.secondary).offset(x:CGFloat((i+offset)/7)*18)
+                                    }
+                                }
+                            }
+                            LazyHGrid(rows:Array(repeating:GridItem(.fixed(14),spacing:4),count:7),spacing:4){ForEach(0..<offset,id:\.self){_ in Color.clear.frame(width:14,height:14)};ForEach(values){p in cell(p).frame(width:14,height:14)}}.padding(.vertical,4)
+                        }
+                    }
                 }else{
                     let size:CGFloat=period=="day" ? 40:48
                     ScrollView(.horizontal){
@@ -95,20 +173,19 @@ private struct TokenCostCalendarView:View {
             }.onContinuousHover{phase in switch phase{case .active(let p):pointer=p;case .ended:pointer=nil;hovered=nil}}
                 .overlay(alignment:.topLeading){if let p=hovered{AnalyticsHoverCard(title:p.label,items:[L("估算费用")+": "+money(p.usd)+" USD","Token: "+quotaNumber(p.tokens),L("请求数")+": \(p.requests)",L("无法计价")+": \(p.unpriced)"]).offset(x:(pointer?.x ?? 0)+14,y:(pointer?.y ?? 0)+14).allowsHitTesting(false)}}
             HStack{Text(values.first?.label ?? "");Spacer();Text(L(calendar.customRange==true ? "按所选范围汇总":mode=="line" ? period=="year" ? "按月汇总":"每个点表示该时段的 API 估算费用":"颜色越深，估算费用越高"));Spacer();Text(values.last?.label ?? "")}.font(.caption2).foregroundStyle(.secondary)
-            CompactQuotaDateRange(start:$start,end:$end,onApply:onApply,onReset:onReset,validateEveryEdit:true)
             if rangeError {
                 Text(L("请检查日期顺序，起止时间须落在所选档位的范围内，且不能选未来日期。"))
                     .font(.caption2).foregroundStyle(.red).frame(maxWidth:.infinity,alignment:.trailing)
             }
             Image(systemName:"info.circle").font(.caption).foregroundStyle(.secondary).help(L("按现有 API 价格估算，沿用聊天费用的 Standard 与缓存写入估算规则；不是订阅账单。按云同步设置中的账号和设备范围汇总，空格表示无记录，无法计价的请求不按零元计算。"))
-        }.padding(18).background(.white.opacity(0.045),in:RoundedRectangle(cornerRadius:12)).overlay(RoundedRectangle(cornerRadius:12).strokeBorder(.white.opacity(0.08)))
+        }.padding(18).background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:16)).overlay(RoundedRectangle(cornerRadius:16).strokeBorder(.primary.opacity(0.08)))
         .background{GeometryReader{g in Color.clear.onChange(of:g.frame(in:.global).minY){_,_ in hovered=nil}}}
         .onChange(of:period){_,_ in hovered=nil}.onChange(of:mode){_,_ in hovered=nil}.onChange(of:calendar.today){_,_ in hovered=nil}
         .onChange(of:values){_,_ in hovered=nil}.onChange(of:calendar.selectedDate){_,_ in hovered=nil}.onChange(of:calendar.customRange){_,_ in hovered=nil}
     }
     private func cell(_ p:TokenCostCalendar.Entry)->some View {
         let maxCost=max(0.000001,values.compactMap{$0.usd}.max() ?? 0)
-        return RoundedRectangle(cornerRadius:3).fill(p.requests==0 ? Color.white.opacity(0.04):p.usd==nil ? Color.gray.opacity(0.4):Color.green.opacity(0.15+0.85*sqrt((p.usd ?? 0)/maxCost)))
+        return RoundedRectangle(cornerRadius:3).fill(p.requests==0 ? Color.primary.opacity(0.08):p.usd==nil ? Color.gray.opacity(0.4):Color.green.opacity(0.15+0.85*sqrt((p.usd ?? 0)/maxCost)))
             .overlay(RoundedRectangle(cornerRadius:3).strokeBorder(.white.opacity(p.unpriced>0 ? 0.5:0.08),style:StrokeStyle(lineWidth:1,dash:p.unpriced>0 ? [2,2]:[])))
             .onHover{inside in hovered=inside ? p:nil}.accessibilityLabel(p.label+" "+money(p.usd)+" USD · Token "+quotaNumber(p.tokens))
     }
@@ -206,7 +283,7 @@ private struct QuotaOutlookCard:View {
 struct QuotaAnalysisPoint:Decodable,Identifiable,Equatable {
     let id:String;let x:Double;let y:Double;let series:String?;let segment:String?;let label:String?;let at:Double?
     let value:Double?;let rightY:Double?;let tokens:Double?;let alignedTokens:Double?;let weeklyPP:Double?;let fivePP:Double?;let cacheRate:Double?;let partial:Bool?;let estimated:Bool?;let durationHours:Double?;let projected:Bool?
-    let costUSD:Double?;let quotaPP:Double?;let intervalStart:Double?;let rawY:Double?
+    let costUSD:Double?;let quotaPP:Double?;let intervalStart:Double?;let rawY:Double?;let windowSize:Int?
     let low:Double?;let high:Double?;let q1:Double?;let q3:Double?
 }
 struct QuotaReliability:Decodable {let level:String;let label:String;let explanation:String;let samples:Int}
@@ -214,13 +291,23 @@ struct QuotaAnalysisChart:Decodable,Identifiable {
     struct Fit:Decodable {let slope:Double;let intercept:Double;let r2:Double;let count:Int}
     struct Summary:Decodable {let count:Int;let min:Double;let median:Double;let max:Double}
     struct Ranking:Decodable,Identifiable {let id:String;let category:String;let label:String;let tokens:Double;let requests:Int}
-    let rangeStart:Double?;let rangeEnd:Double?
+    struct Cycle:Decodable {let series:String;let elapsed:Double;let remaining:Double?;let at:Double?}
+    struct ValueRow:Decodable {let series:String;let elapsed:Double;let weightedUSD:Double?;let totalPP:Double?;let change:Double?;let allUSD:Double?}
+    let valueComparison:[ValueRow]?
+    let comparison:[Cycle]?
+    let rangeStart:Double?;let rangeEnd:Double?;let weightedUSD:Double?;let sampleCount:Int?;let totalPP:Double?;let cycleCount:Int?
     let id:String;let title:String;let kind:String;let xLabel:String;let yLabel:String;let rightLabel:String?;let wide:Bool?
     let interpretation:String?;let reliability:QuotaReliability?;let guide:[String]?;let modelScope:String?;let points:[QuotaAnalysisPoint];let empty:String?;let note:String?;let xMax:Double?;let xMin:Double?;let timeAxis:String?;let yMax:Double?;let fit:Fit?;let summary:Summary?
     var labels:[String]=[];var ranking:[Ranking]=[]
-    enum CodingKeys:String,CodingKey {case rangeStart,rangeEnd,interpretation,reliability,id,title,kind,xLabel,yLabel,rightLabel,wide,guide,modelScope,points,empty,note,xMax,xMin,timeAxis,yMax,fit,summary,rows}
+    enum CodingKeys:String,CodingKey {case valueComparison,comparison,weightedUSD,sampleCount,totalPP,cycleCount,rangeStart,rangeEnd,interpretation,reliability,id,title,kind,xLabel,yLabel,rightLabel,wide,guide,modelScope,points,empty,note,xMax,xMin,timeAxis,yMax,fit,summary,rows}
     init(from decoder:Decoder)throws {
         let c=try decoder.container(keyedBy:CodingKeys.self)
+        valueComparison=try c.decodeIfPresent([ValueRow].self,forKey:.valueComparison)
+        comparison=try c.decodeIfPresent([Cycle].self,forKey:.comparison)
+        weightedUSD=try c.decodeIfPresent(Double.self,forKey:.weightedUSD)
+        sampleCount=try c.decodeIfPresent(Int.self,forKey:.sampleCount)
+        totalPP=try c.decodeIfPresent(Double.self,forKey:.totalPP)
+        cycleCount=try c.decodeIfPresent(Int.self,forKey:.cycleCount)
         rangeStart=try c.decodeIfPresent(Double.self,forKey:.rangeStart);rangeEnd=try c.decodeIfPresent(Double.self,forKey:.rangeEnd)
         id=try c.decode(String.self,forKey:.id);title=try c.decode(String.self,forKey:.title);kind=try c.decode(String.self,forKey:.kind)
         xLabel=try c.decode(String.self,forKey:.xLabel);yLabel=try c.decode(String.self,forKey:.yLabel);rightLabel=try c.decodeIfPresent(String.self,forKey:.rightLabel);wide=try c.decodeIfPresent(Bool.self,forKey:.wide)
@@ -244,11 +331,13 @@ struct QuotaAnalyticsView:View {
     private let fixture:Bool
     @State private var report:QuotaAnalyticsReport?
     @State private var section="overview"
-    @State private var period=""
-    @State private var outlookMetric="cost"
+    @State private var period="weekly"
+    @State private var fiveStep=5
+    @State private var weekStep=1
+    @State private var balanceSmoothing=5
     @State private var outlookOverlay=true
     @State private var outlookOverlayCount=6
-    @State private var outlookSmoothing=0
+    @State private var outlookSmoothing=7
     @State private var forecastOverlay=false
     @State private var outlookStart=Date()
     @State private var outlookEnd=Date()
@@ -259,6 +348,7 @@ struct QuotaAnalyticsView:View {
     @State private var costEnd=Calendar.current.date(byAdding:.day,value:1,to:Calendar.current.startOfDay(for:Date())) ?? Date()
     @State private var appliedCostRange:Range<Date>?
     @State private var costRangeError=false
+    @State private var autoCostPeriod=false
     @State private var costPeriod="year"
     @State private var costMode="heatmap"
     @State private var days=28
@@ -272,7 +362,7 @@ struct QuotaAnalyticsView:View {
     private var hasWeekly:Bool {report?.capabilities?.weekly ?? true}
     private var hasFive:Bool {report?.capabilities?.fiveHour ?? true}
     private var metricCount:Int {1 + (hasWeekly ? (analysisMode=="advanced" ? 2:1):0) + (hasFive ? 1:0)}
-    private var loadKey:String {"\(days):\(scope):\(pool):\(selectedModel):\(outlookOverlayCount):\(outlookSmoothing)"}
+    private var loadKey:String {"\(days):\(scope):\(pool):\(selectedModel):\(outlookOverlayCount):\(outlookSmoothing):\(balanceSmoothing):\(fiveStep):\(weekStep)"}
     private var cards:[QuotaAnalysisChart] {
         guard let report else{return []};let selected=report.sections.first{$0.id==section} ?? report.sections.first
         let ids=analysisMode=="advanced" ? (selected?.chartIds ?? []):(report.simpleChartIds ?? ["weekly","windows","weeks","ranking"])
@@ -288,6 +378,14 @@ struct QuotaAnalyticsView:View {
                     Divider().padding(.top,12)
                     HStack{Text(L("使用分析")).font(.title2.weight(.semibold));Spacer();Picker(L("分析模式"),selection:$analysisMode){Text(L("简洁模式")).tag("simple");Text(L("高级分析")).tag("advanced")}.pickerStyle(.segmented).frame(width:270)}.padding(.top,12)
                     filters
+                    if let report{
+                        let finish=Date(timeIntervalSince1970:report.generatedAt/1000)
+                        let begin=finish.addingTimeInterval(-Double(report.days)*86400)
+                        HStack{
+                            Text(begin,style:.date);Text("→");Text(finish,style:.date);Text(report.timeZone)
+                            Spacer();Text(L("费用日历单独选期"))
+                        }.font(.caption).foregroundStyle(.secondary)
+                    }
                     if let notice=report?.modelNotice{Text(L(notice)).font(.caption).foregroundStyle(.secondary)}
                     if let pending=report?.quality.progress?.pending,pending>0{Text("\(L("正在增量导入历史")) · \(pending) \(L("个文件待处理"))").font(.caption).foregroundStyle(.orange)}
                     LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:12),count:metricCount),spacing:12){
@@ -306,7 +404,10 @@ struct QuotaAnalyticsView:View {
                 }.padding(28).frame(maxWidth:1120,alignment:.leading).frame(maxWidth:.infinity).softScrollEdges()
             }.safeAreaInset(edge:.top){HStack{Button(L("返回预算"),systemImage:"arrow.left",action:onBack);Spacer();if loading{ProgressView().controlSize(.small)};Button(L("刷新"),systemImage:"arrow.clockwise"){Task{await model.refreshQuota();await reload(force:true)}}.disabled(loading)}.buttonStyle(.bordered).padding(.horizontal,28).padding(.vertical,12).background(PanelStyle.background)}
         }.background(PanelStyle.background)
-        .onChange(of:costPeriod){_,_ in resetCostRange()}
+
+        .onChange(of:costPeriod){_,_ in
+            if autoCostPeriod{autoCostPeriod=false}else{resetCostRange()}
+        }
         .onChange(of:report?.costCalendar?.today){_,_ in
             if appliedCostRange==nil && !costRangeError{setDefaultCostDates()}
         }
@@ -318,13 +419,13 @@ struct QuotaAnalyticsView:View {
     private var outlookChart:QuotaAnalysisChart? {
         guard let dashboard=report?.dashboard else{return nil}
         if period=="credits",let credit=dashboard.credits{return credit.chart}
-        if outlookOverlay,let chart=(outlookMetric=="cost" ? outlookPeriod?.costOverlayChart:outlookPeriod?.overlayChart){return chart}
-        if outlookMetric=="cost",let cost=outlookPeriod?.costChart{return cost}
+        if outlookOverlay,let chart=outlookPeriod?.costOverlayChart{return chart}
+        if let cost=outlookPeriod?.costChart{return cost}
         return outlookPeriod?.comparisonChart ?? outlookPeriod?.chart ?? dashboard.credits?.chart
     }
     private var outlookControls:some View {
         HStack(spacing:8){
-            if period != "credits" && outlookPeriod?.costChart != nil{Picker(L("图表指标"),selection:$outlookMetric){Text(L("剩余额度")).tag("remaining");Text(L("预估费用 / 1%")).tag("cost")}.labelsHidden().pickerStyle(.menu).fixedSize()}
+
             Spacer(minLength:0)
             if period != "credits" && outlookPeriod != nil{
                 Toggle(L("重叠"),isOn:$outlookOverlay).toggleStyle(.switch).controlSize(.mini).onChange(of:outlookOverlay){_,_ in if !customOutlookRange{outlookEdited=false}}
@@ -334,7 +435,7 @@ struct QuotaAnalyticsView:View {
     }
     private var outlookPeriodPicker:some View {
             Picker(L("选择额度周期"),selection:Binding(get:{period=="credits" && report?.dashboard?.credits != nil ? "credits":outlookPeriod?.id ?? "credits"},set:{period=$0;if !customOutlookRange{outlookEdited=false}})){
-                ForEach(report?.dashboard?.periods ?? []){p in Text(p.id=="five" ? "5hr":"Weekly").tag(p.id)}
+                ForEach(report?.dashboard?.periods ?? []){p in Text(L(p.id=="five" ? "5 小时周期":"每周周期")).tag(p.id)}
                 if report?.dashboard?.credits != nil{Text("Credits").tag("credits")}
             }.pickerStyle(.segmented).labelsHidden().frame(width:210)
     }
@@ -361,9 +462,29 @@ struct QuotaAnalyticsView:View {
         }
     }
     private var comparisonFooter:some View {
-        HStack(spacing:12){
+        VStack(alignment:.leading,spacing:8){
+            HStack{
+                Text(L(customOutlookRange ? "自定义范围" : outlookOverlay && period != "credits" ? "最近周期":"当前重置周期"))
+                if outlookOverlay,let count=outlookChart?.cycleCount{Text(String(count)+" / "+String(outlookOverlayCount))}
+                Menu(L("快捷范围")){
+                    Button(L("恢复默认范围")){customOutlookRange=false;outlookEdited=false;Task{await reload()}}
+                    ForEach([24,168,720],id:\.self){hours in
+                        Button(hours==24 ? "24 h":String(hours/24)+" "+L("天")){
+                            outlookEnd=Date();outlookStart=outlookEnd.addingTimeInterval(-Double(hours)*3600)
+                            outlookEdited=true;applyOutlookRange()
+                        }
+                    }
+                }.fixedSize()
+            }.font(.caption).foregroundStyle(.secondary)
             if period != "credits" {
-                Picker(L("平滑"),selection:$outlookSmoothing){Text(L("关闭")).tag(0);Text(L("低")).tag(3);Text(L("中")).tag(5);Text(L("高")).tag(9)}.pickerStyle(.menu).fixedSize().controlSize(.small).help(L("仅平滑曲线，悬停显示原始观测"))
+                HStack{
+                    let weekly=outlookPeriod?.id=="weekly"
+                    Picker(L("累计消耗"),selection:weekly ? $weekStep:$fiveStep){
+                        ForEach(1...(weekly ? 5:10),id:\.self){n in Text(String(n)+"%").tag(n)}
+                    }.fixedSize()
+                    Text(L("算一个点"))
+                }.font(.caption)
+                Picker(L("平滑"),selection:$outlookSmoothing){Text(L("关闭")).tag(0);ForEach([3,5,9],id:\.self){n in Text(String(n)+" "+L("个观测点")).tag(n)};Text(L("7 点中位数")).tag(7)}.pickerStyle(.menu).fixedSize().controlSize(.small).help(L("费用均线按百分点加权，中位数抑制尖峰。仅影响曲线。"))
             }
             CompactQuotaDateRange(start:outlookDate(true),end:outlookDate(false),onApply:applyOutlookRange,onReset:{customOutlookRange=false;outlookEdited=false;Task{await reload()}})
         }
@@ -373,8 +494,17 @@ struct QuotaAnalyticsView:View {
             if dashboard.pools.count>1{Picker(L("额度类型"),selection:Binding(get:{pool.isEmpty ? dashboard.pool ?? "":pool},set:{pool=$0})){ForEach(dashboard.pools){p in Text(p.label).tag(p.id)}}.frame(maxWidth:240)}
             ForEach(dashboard.periods){p in QuotaOutlookCard(period:p)}
             if let credit=dashboard.credits{metric("Credits",quotaNumber(credit.balance),note:"当前余额")}
-            if period != "credits",let chart=(forecastOverlay ? outlookPeriod?.forecastOverlayChart:outlookPeriod?.chart){QuotaAnalysisCard(chart:chart,headerControl:AnyView(forecastControls),centerControl:AnyView(outlookPeriodPicker))}
+            if period != "credits",let chart=(forecastOverlay ? outlookPeriod?.forecastOverlayChart:outlookPeriod?.chart){QuotaAnalysisCard(chart:chart,headerControl:AnyView(forecastControls),centerControl:AnyView(outlookPeriodPicker),showComparison:false)}
             if let chart=outlookChart{QuotaAnalysisCard(chart:chart,headerControl:AnyView(outlookControls),centerControl:AnyView(outlookPeriodPicker),footer:AnyView(comparisonFooter)).id(chart.id)}
+            if period != "credits",let balance=(outlookOverlay ? outlookPeriod?.overlayChart:outlookPeriod?.comparisonChart){
+                QuotaAnalysisCard(chart:balance,headerControl:AnyView(
+                    Picker(L("平滑"),selection:$balanceSmoothing){
+                        Text(L("关闭")).tag(0)
+                        ForEach([3,5,9],id:\.self){n in Text(String(n)+" "+L("个观测点")).tag(n)}
+                        Text(L("7 点中位数")).tag(7)
+                    }.pickerStyle(.menu).fixedSize()
+                )).id("balance-"+balance.id)
+            }
         }else{Text(L(report==nil ? "正在读取额度历史…":"等待当前账户额度，可在下方查看历史分析")).foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:190)}
     }
     private func applyOutlookRange(){
@@ -387,12 +517,12 @@ struct QuotaAnalyticsView:View {
             VStack(alignment:.leading,spacing:6){Text(L("模型"));Picker(L("模型"),selection:$selectedModel){Text(L("全部模型")).tag("");ForEach(report?.models ?? []){p in Text(p.label).tag(p.id)};if !selectedModel.isEmpty && !(report?.models ?? []).contains(where:{$0.id==selectedModel}){Text(selectedModel).tag(selectedModel)}}.labelsHidden().frame(maxWidth:200)}
             VStack(alignment:.leading,spacing:6){Text(L("记录来源"));Picker(L("记录来源"),selection:Binding(get:{scope},set:{scope=$0;pool=""})){Text(L("自动")+(report?.selection.map{" · "+L($0.label)} ?? "")).tag("");ForEach(report?.scopes ?? []){p in Text(L(p.label)).tag(p.id)}}.labelsHidden().frame(maxWidth:240)}
             VStack(alignment:.leading,spacing:6){Text(L("额度类型"));Picker(L("额度类型"),selection:Binding(get:{pool.isEmpty ? report?.pool ?? "":pool},set:{pool=$0})){ForEach(report?.pools ?? []){p in Text(p.label).tag(p.id)}}.labelsHidden().frame(maxWidth:180)}
-            VStack(alignment:.leading,spacing:6){Text(L("时间范围"));Picker(L("时间范围"),selection:$days){ForEach([28,56,84],id:\.self){n in Text("\(n/7) "+L("周")).tag(n)}}.labelsHidden().frame(width:100)}
+            VStack(alignment:.leading,spacing:6){Text(L("历史范围"));Picker(L("历史范围"),selection:$days){ForEach([28,56,84],id:\.self){n in Text("\(n/7) "+L("周")).tag(n)}}.labelsHidden().pickerStyle(.segmented).frame(width:170)}
             Spacer(minLength:0)
         }.font(.caption).foregroundStyle(.secondary).disabled(loading)
     }
     private func metric(_ title:String,_ value:String?,note:String?=nil)->some View {
-        VStack(alignment:.leading,spacing:10){Text(L(title)).font(.system(size:11)).foregroundStyle(.secondary);Text(value ?? "—").font(.system(size:25,weight:.medium)).monospacedDigit();if let note{Text(L(note)).font(.caption).foregroundStyle(.secondary)}}.frame(maxWidth:.infinity,alignment:.leading).padding(16).background(.white.opacity(0.045),in:RoundedRectangle(cornerRadius:12)).overlay(RoundedRectangle(cornerRadius:12).strokeBorder(.white.opacity(0.08)))
+        VStack(alignment:.leading,spacing:10){Text(L(title)).font(.system(size:11)).foregroundStyle(.secondary);Text(value ?? "—").font(.system(size:25,weight:.medium)).monospacedDigit();if let note{Text(L(note)).font(.caption).foregroundStyle(.secondary)}}.frame(maxWidth:.infinity,alignment:.leading).padding(16).background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:16)).overlay(RoundedRectangle(cornerRadius:16).strokeBorder(.primary.opacity(0.08)))
     }
     @ViewBuilder private func chartGrid(width:CGFloat)->some View {
         let rows=chartRows(width:width)
@@ -419,6 +549,10 @@ struct QuotaAnalyticsView:View {
         let calendar=Calendar.current, now=Date()
         let first=calendar.startOfDay(for:costStart)
         let last=calendar.startOfDay(for:costEnd.addingTimeInterval(-0.001))
+        if first<costStartDate(costPeriod,endingOn:last),costPeriod != "year"{
+            autoCostPeriod=true
+            costPeriod=first>=costStartDate("week",endingOn:last) ? "week":first>=costStartDate("month",endingOn:last) ? "month":"year"
+        }
         let earliest=costPeriod=="year" ? calendar.date(byAdding:.day,value:-365,to:last) ?? last
             : costStartDate(costPeriod,endingOn:last,calendar:calendar)
         costRangeError = costEnd<=costStart || costStart>now || last>calendar.startOfDay(for:now) || first<earliest
@@ -430,7 +564,7 @@ struct QuotaAnalyticsView:View {
         epoch+=1;let key=epoch;loading=true;failure=nil
         defer{if epoch==key{loading=false}}
         do {
-            var params:[String:Any]=["days":days,"refresh":force,"outlookOverlayCount":outlookOverlayCount,"outlookSmoothing":outlookSmoothing];if !scope.isEmpty{params["scope"]=scope};if !pool.isEmpty{params["pool"]=pool};if !selectedModel.isEmpty{params["model"]=selectedModel}
+            var params:[String:Any]=["days":days,"refresh":force,"outlookOverlayCount":outlookOverlayCount,"outlookSmoothing":outlookSmoothing,"fiveStep":fiveStep,"weekStep":weekStep,"balanceSmoothing":balanceSmoothing];if !scope.isEmpty{params["scope"]=scope};if !pool.isEmpty{params["pool"]=pool};if !selectedModel.isEmpty{params["model"]=selectedModel}
             params["costPeriod"]=costPeriod
             if customOutlookRange{params["outlookStart"]=Int64(outlookStart.timeIntervalSince1970*1000);params["outlookEnd"]=Int64(outlookEnd.timeIntervalSince1970*1000)}
             if let range=appliedCostRange{
@@ -448,34 +582,93 @@ private struct QuotaAnalysisCard:View {
     var headerControl:AnyView?=nil
     var centerControl:AnyView?=nil
     var footer:AnyView?=nil
+    var showComparison=true
     @State private var selected:QuotaAnalysisPoint?
     @State private var hovering=false
     @State private var pointer:CGPoint?
     @State private var showGuide=false
-    private let colors:[Color]=[Color(red:0.43,green:0.63,blue:1),Color(red:0.78,green:0.59,blue:1),Color(red:0.35,green:0.79,blue:0.69),Color(red:0.94,green:0.71,blue:0.42),Color(red:0.91,green:0.49,blue:0.60),.gray]
+    @State private var legendFocus:String?
+    @State private var topCount=10
+    @State private var weekFilter=""
+    private var shownPoints:[QuotaAnalysisPoint]{
+        guard chart.id=="weekly",!weekFilter.isEmpty,groups.contains(weekFilter) else{return chart.points}
+        return chart.points.filter{$0.series==weekFilter}
+    }
+    private let colors:[Color]=[Color(red:0.43,green:0.63,blue:1),Color(red:0.78,green:0.59,blue:1),Color(red:0.35,green:0.79,blue:0.69),Color(red:0.94,green:0.71,blue:0.42),Color(red:0.91,green:0.49,blue:0.60),.gray,.cyan,.pink,.green,.orange,.indigo,.mint]
     private var groups:[String]{var seen=Set<String>();return chart.points.compactMap{$0.series}.filter{seen.insert($0).inserted}}
-    private var maxY:Double {max(chart.yLabel=="USD / 1%" ? 0.000001:1,chart.yMax ?? chart.points.map{max($0.y,$0.high ?? 0)}.max() ?? 1)}
+    private var maxY:Double {(chart.kind=="scatter" ? 1.06:1)*max(chart.yLabel=="USD / 1%" ? 0.000001:1,chart.yMax ?? chart.points.map{max($0.y,$0.high ?? 0)}.max() ?? 1)}
     private var maxRight:Double {max(1,chart.points.compactMap{$0.rightY}.max() ?? 1)}
     private var bounds:ClosedRange<Double> {
         if chart.kind=="bar" || chart.kind=="box" {return -0.6...max(0.6,Double(chart.points.count)-0.4)}
         let lo=chart.xMin ?? (chart.xMax != nil ? 0:chart.points.map{$0.x}.min() ?? 0),hi=chart.xMax ?? chart.points.map{$0.x}.max() ?? 1
+        if chart.kind=="scatter"{
+            let pad=max(1,hi-lo)*0.025
+            return max(0,lo-pad)...max(lo+1,hi+pad)
+        }
         return lo...max(lo+1,hi)
     }
-    private func color(_ p:QuotaAnalysisPoint)->Color{colors[(groups.firstIndex(of:p.series ?? "") ?? 0)%colors.count]}
+    private func color(_ p:QuotaAnalysisPoint)->Color{colors[(groups.firstIndex(of:p.series ?? "") ?? 0)%colors.count].opacity(legendFocus == nil || p.series == legendFocus ? 1:0.14)}
     var body:some View {
         VStack(alignment:.leading,spacing:12){
-            HStack(alignment:.firstTextBaseline){Text(L(chart.title)).font(.system(size:14,weight:.semibold));if let guide=chart.guide,!guide.isEmpty{Button{showGuide.toggle()}label:{Image(systemName:"info.circle")}.buttonStyle(.plain).accessibilityLabel(L("图表说明")).popover(isPresented:$showGuide){VStack(alignment:.leading,spacing:10){Text(L(chart.title)).font(.headline);ForEach(guide,id:\.self){Text(L($0)).font(.callout)}}.padding(18).frame(width:320)}};Spacer();if let headerControl{headerControl};Text(L(chart.yLabel)).font(.system(size:10)).foregroundStyle(.secondary)}.overlay{if let centerControl{centerControl}}
-            if chart.kind=="table" && !chart.ranking.isEmpty {ranking}
+            HStack(alignment:.firstTextBaseline){Image(systemName:chart.kind=="table" ? "list.number":chart.kind=="heatmap" ? "square.grid.2x2":chart.kind=="bar" ? "chart.bar":"chart.xyaxis.line").foregroundStyle(Color.accentColor);Text(L(chart.title)).font(.system(size:14,weight:.semibold));if let guide=chart.guide,!guide.isEmpty{Button{showGuide.toggle()}label:{Image(systemName:"info.circle")}.buttonStyle(.plain).accessibilityLabel(L("图表说明")).popover(isPresented:$showGuide){VStack(alignment:.leading,spacing:10){Text(L(chart.title)).font(.headline);ForEach(guide,id:\.self){Text(L($0)).font(.callout)}}.padding(18).frame(width:320)}};Spacer();if let headerControl{headerControl};Text(L(chart.yLabel)).font(.system(size:10)).foregroundStyle(.secondary)}.overlay{if let centerControl{centerControl}}
+            if showComparison,let rows=chart.comparison,let latest=rows.first{
+                HStack{
+                    Text(L("最新所选周期")+" · "+String(format:"%.1f h",latest.elapsed/3600000)+" · "+quotaNumber(latest.remaining)+"%").bold()
+                    if let a=latest.remaining,let b=rows.dropFirst().first?.remaining{
+                        Text(L("较上个所选周期")+" "+String(format:"%+.1f",a-b)+" "+L("个百分点"))
+                    }else{Text(L("上一周期同期无记录"))}
+                    Spacer();Text(L("同期实测")+((chart.xMax ?? 0)>86400000 ? " ±30 min":" ±5 min"))
+                }.font(.caption)
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:250))]){
+                    ForEach(rows,id:\.series){row in
+                        HStack{
+                            Text(String(row.series.prefix(16)))
+                            ProgressView(value:row.remaining ?? 0,total:100).tint(colors[(groups.firstIndex(of:row.series) ?? 0)%colors.count])
+                            Text(row.remaining.map{quotaNumber($0)+"%"} ?? "—")
+                        }.font(.caption).monospacedDigit().padding(6).background(.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:8))
+                    }
+                }
+            }
+            if let usd=chart.weightedUSD{
+                HStack{
+                    Text(L("选段加权均值")+" $"+quotaRatioNumber(usd)).font(.headline).foregroundStyle(Color.accentColor)
+                    Text(String(chart.sampleCount ?? 0)+" "+L("可比较区间")+" · "+quotaNumber(chart.totalPP)+" pp")
+                    Text(L("共享额度含 Chat / Work，可能拉低比值"))
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+            if chart.id=="weekly",!groups.isEmpty{
+                HStack{
+                    Picker(L("选择额度周期"),selection:$weekFilter){
+                        Text(L("全部周期")).tag("")
+                        ForEach(groups,id:\.self){name in Text(name).tag(name)}
+                    }.labelsHidden().fixedSize()
+                    Text(L("图例为周期起止时间，断线表示缺测或读数回退")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if chart.kind=="table" && !chart.ranking.isEmpty {
+                Picker("Top",selection:$topCount){ForEach([5,10,20,40],id:\.self){n in Text("Top "+String(n)).tag(n)}}.labelsHidden().fixedSize()
+                ranking
+            }
             else if chart.points.isEmpty {Text(L(chart.empty ?? "尚无足够的可比较记录")).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth:.infinity,minHeight:190)}
             else {
         plot.overlay(alignment:.topLeading){if hovering,let selected,let pointer{AnalyticsHoverCard(title:selected.label ?? selected.series ?? L(chart.title),items:detail(selected).components(separatedBy:" · ")).offset(x:pointer.x+16,y:pointer.y+16).allowsHitTesting(false)}}.frame(height:chart.kind=="heatmap" ? min(380,max(210,Double(chart.labels.count)*15+30)):210)
                 Text(L(chart.xLabel)+(chart.rightLabel.map{" · "+L("右轴")+": "+L($0)} ?? "")).font(.system(size:10)).foregroundStyle(.secondary).frame(maxWidth:.infinity)
-                HStack(alignment:.center,spacing:12){
-                    if !groups.isEmpty{HStack(spacing:12){ForEach(Array(groups.prefix(8).enumerated()),id:\.offset){i,name in HStack(spacing:5){Circle().fill(colors[i%colors.count]).frame(width:6,height:6);Text(L(name)).lineLimit(1)}}}.font(.system(size:10)).foregroundStyle(.secondary)}
-                    Spacer(minLength:0);if let footer{footer}
+                if !groups.isEmpty{
+                    ScrollView(.horizontal){
+                        HStack(spacing:12){
+                            ForEach(Array(groups.enumerated()),id:\.offset){i,name in
+                                if chart.id != "weekly" || weekFilter.isEmpty || name==weekFilter || !groups.contains(weekFilter){
+                                    HStack(spacing:5){Circle().fill(colors[i%colors.count]).frame(width:7,height:7);Text(L(name)).fixedSize()}
+                                        .padding(6).background(.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:7)).onHover{active in legendFocus=active ? name:nil}
+                                }
+                            }
+                        }.font(.caption).foregroundStyle(.secondary)
+                    }
                 }
+                if let footer{footer}
 
             }
+            if let rows=chart.valueComparison,!rows.isEmpty{QuotaValueTable(rows:rows)}
             if let interpretation=chart.interpretation{Text(L(interpretation)).font(.caption).foregroundStyle(.secondary)}
             if let r=chart.reliability{Text(L(r.label)).font(.caption).foregroundStyle(.secondary)}
             if let summary=chart.summary{Text("\(L("通常观测值")) \(quotaNumber(summary.median)) · \(L("观测范围")) \(quotaNumber(summary.min))–\(quotaNumber(summary.max))").font(.caption).foregroundStyle(.secondary)}
@@ -483,12 +676,12 @@ private struct QuotaAnalysisCard:View {
                 VStack(alignment:.leading,spacing:8){if let fit=chart.fit{Text("n=\(fit.count) · R²=\(String(format:"%.2f",fit.r2))")};if let r=chart.reliability{Text(L(r.explanation));Text(L("可比较区间")+": \(r.samples)")}}.padding(.top,8)
             }.font(.caption).foregroundStyle(.secondary)}
             if chart.points.isEmpty,let footer{footer}
-        }.padding(18).background(.white.opacity(0.045),in:RoundedRectangle(cornerRadius:12)).overlay(RoundedRectangle(cornerRadius:12).strokeBorder(.white.opacity(0.08)))
+        }.padding(18).background(.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:16)).overlay(RoundedRectangle(cornerRadius:16).strokeBorder(.primary.opacity(0.08)))
         .onChange(of:chart.points){_,_ in selected=nil;hovering=false}
     }
     private var plot:some View {
         Chart {
-            ForEach(chart.points){p in
+            ForEach(shownPoints){p in
                 if chart.kind=="heatmap" {
                     let row=Double(chart.labels.count)-p.y-1
                     RectangleMark(xStart:.value("x",p.x),xEnd:.value("x",p.x+1),yStart:.value("y",row),yEnd:.value("y",row+1)).foregroundStyle(colors[0].opacity(0.15+0.85*(p.value ?? 0)/max(1,chart.points.compactMap{$0.value}.max() ?? 1))).cornerRadius(3)
@@ -515,13 +708,13 @@ private struct QuotaAnalysisCard:View {
         .chartXScale(domain:bounds).chartYScale(domain:0...(chart.kind=="heatmap" ? max(1,Double(chart.labels.count)):maxY))
         .chartLegend(.hidden)
         .chartXAxis{
-            if chart.id=="weekly" {AxisMarks(values:Array(0...7).map{Double($0)}){value in AxisGridLine().foregroundStyle(.white.opacity(0.04));AxisValueLabel{if let x=value.as(Double.self){Text(quotaNumber(x)).font(.system(size:10))}}}}
+            if chart.id=="weekly" {AxisMarks(values:Array(0...7).map{Double($0)}){value in AxisGridLine().foregroundStyle(.primary.opacity(0.08));AxisValueLabel{if let x=value.as(Double.self){Text(quotaNumber(x)).font(.system(size:10))}}}}
             else if chart.kind=="heatmap" {AxisMarks(values:stride(from:0.5,to:chart.xMax ?? 7,by:chart.xMax==24 ? 3:1).map{$0}){value in AxisValueLabel{if let x=value.as(Double.self){Text(String(Int(x)+(chart.xMax==7 ? 1:0))).font(.system(size:10))}}}}
-            else {AxisMarks(values:.automatic(desiredCount:5)){value in AxisGridLine().foregroundStyle(.white.opacity(0.04));AxisValueLabel{if let x=value.as(Double.self){Text(xLabel(x)).font(.system(size:10))}}}}
+            else {AxisMarks(values:.automatic(desiredCount:5)){value in AxisGridLine().foregroundStyle(.primary.opacity(0.08));AxisValueLabel{if let x=value.as(Double.self){Text(xLabel(x)).font(.system(size:10))}}}}
         }
         .chartYAxis{
             if chart.kind=="heatmap" {AxisMarks(position:.leading,values:Array(0..<chart.labels.count).map{Double($0)+0.5}){value in AxisValueLabel{if let y=value.as(Double.self){Text(yLabel(y)).font(.system(size:9))}}}}
-            else {AxisMarks(position:.leading,values:.automatic(desiredCount:5)){value in AxisGridLine().foregroundStyle(.white.opacity(0.06));AxisValueLabel{if let y=value.as(Double.self){Text(yLabel(y)).font(.system(size:10))}}}}
+            else {AxisMarks(position:.leading,values:.automatic(desiredCount:5)){value in AxisGridLine().foregroundStyle(.primary.opacity(0.09));AxisValueLabel{if let y=value.as(Double.self){Text(yLabel(y)).font(.system(size:10))}}}}
             if chart.kind=="dual" {AxisMarks(position:.trailing,values:.automatic(desiredCount:5)){value in AxisValueLabel{if let y=value.as(Double.self){Text(quotaNumber(y/maxY*maxRight)).font(.system(size:10)).foregroundStyle(colors[3])}}}}
         }
         .chartOverlay{proxy in GeometryReader{geometry in
@@ -532,11 +725,12 @@ private struct QuotaAnalysisCard:View {
                     case .active(let location):
                         hovering=frame.contains(location)
                         let local=CGPoint(x:location.x-frame.minX,y:location.y-frame.minY);pointer=local
-                        selected=chart.points.min{a,b in
+                        selected=shownPoints.min{a,b in
                             let da=distance(a,local,proxy),db=distance(b,local,proxy)
                             if da != db{return da<db}
                             return abs((proxy.position(forY:a.y) ?? 0)-local.y)<abs((proxy.position(forY:b.y) ?? 0)-local.y)
                         }
+                        if chart.kind=="line",let point=selected,let x=proxy.position(forX:point.x),abs(x-local.x)>frame.width*0.03{hovering=false}
                     case .ended:hovering=false
                     }
                 }.onChange(of:geometry.frame(in:.global).minY){_,_ in hovering=false}
@@ -566,6 +760,7 @@ private struct QuotaAnalysisCard:View {
     private func detail(_ p:QuotaAnalysisPoint)->String {
         var values=[p.label,p.series.map{L($0)},L(chart.yLabel)+": "+(chart.yLabel=="USD / 1%" ? quotaRatioNumber(p.rawY ?? p.y):quotaNumber(chart.kind=="heatmap" ? p.value:(p.rawY ?? p.y)))].compactMap{$0}
         if let at=p.at{values.append(Date(timeIntervalSince1970:at/1000).formatted(.dateTime.month(.twoDigits).day().hour().minute()))}
+        if p.rawY != nil{values.append(L("平滑")+" ("+String(p.windowSize ?? 1)+"): "+quotaRatioNumber(p.y))}
         if let usd=p.costUSD{values.append(L("区间预估费用")+": $"+quotaRatioNumber(usd))};if let pp=p.quotaPP{values.append(L("额度消耗")+": "+quotaRatioNumber(pp)+"%")};if let start=p.intervalStart{values.append(L("开始")+": "+Date(timeIntervalSince1970:start/1000).formatted())}
         if let tokens=p.tokens{values.append("Token: "+quotaNumber(tokens))};if let weekly=p.weeklyPP{values.append("Weekly: \(quotaNumber(weekly)) pp")};if let five=p.fivePP{values.append("5h: \(quotaNumber(five)) pp")}
         if let weekly=p.weeklyPP,weekly>=1,let tokens=p.tokens,tokens>0{values.append("Token / pp: "+quotaNumber((p.alignedTokens ?? tokens)/weekly))}
@@ -573,7 +768,40 @@ private struct QuotaAnalysisCard:View {
     }
     private var ranking:some View {
         VStack(spacing:0){HStack{Text(L("类型")).frame(width:42,alignment:.leading);Text(L("名称"));Spacer();Text("Token").frame(width:80,alignment:.trailing);Text(L("请求数")).frame(width:55,alignment:.trailing)}.font(.caption).foregroundStyle(.secondary).padding(.bottom,8)
-            ForEach(chart.ranking){row in HStack{Text(L(row.category=="chat" ? "对话":row.category=="project" ? "项目":"日期")).frame(width:42,alignment:.leading).foregroundStyle(.secondary);Text(row.label).lineLimit(1);Spacer();Text(quotaNumber(row.tokens)).frame(width:80,alignment:.trailing);Text("\(row.requests)").frame(width:55,alignment:.trailing)}.font(.caption).monospacedDigit().padding(.vertical,9);Divider().opacity(0.35)}
+            ForEach(Array(chart.ranking.prefix(topCount))){row in HStack{Text(L(row.category=="chat" ? "对话":row.category=="project" ? "项目":"日期")).frame(width:42,alignment:.leading).foregroundStyle(.secondary);Text(row.label).lineLimit(1);Spacer();Text(quotaNumber(row.tokens)).frame(width:80,alignment:.trailing);Text("\(row.requests)").frame(width:55,alignment:.trailing)}.font(.caption).monospacedDigit().padding(.vertical,9);Divider().opacity(0.35)}
         }
+    }
+}
+
+private struct QuotaValueTable:View {
+    let rows:[QuotaAnalysisChart.ValueRow]
+    private func money(_ n:Double?)->String{n.map{String(format:"$%.4f",$0)} ?? "—"}
+    var body:some View{
+        VStack(alignment:.leading,spacing:9){
+            Text(L("每 1% 的 API 估值对比")).font(.headline)
+            Text(L("同期取各周期开始后的前")+String(format:" %.2f h", (rows.first?.elapsed ?? 0)/3600000))
+            Grid(alignment:.leading,horizontalSpacing:16,verticalSpacing:8){
+                GridRow{
+                    Text(L("周期开始"));Text(L("同期消耗"));Text(L("同期 USD / 1%"))
+                    Text(L("最新周期相对该期"));Text(L("全选段 USD / 1%"))
+                }.foregroundStyle(.secondary)
+                ForEach(Array(rows.enumerated()),id:\.offset){i,row in
+                    GridRow{
+                        Text(String(row.series.prefix(16)))
+                        Text(row.totalPP.map{quotaNumber($0)+" pp"} ?? "—")
+                        Text(money(row.weightedUSD)).foregroundStyle(Color.accentColor)
+                            .frame(width:94,alignment:.trailing).padding(4)
+                            .background(alignment:.leading){
+                                let peak=max(0.000001,rows.compactMap{$0.weightedUSD}.max() ?? 0)
+                                RoundedRectangle(cornerRadius:4).fill(Color.accentColor.opacity(0.15))
+                                    .frame(width:CGFloat(102*(row.weightedUSD ?? 0)/peak))
+                            }
+                        Text(i==0 ? L("最新所选周期"):(row.change.map{String(format:"%+.1f%%",$0)} ?? L("样本不足")))
+                        Text(money(row.allUSD))
+                    }
+                }
+            }.monospacedDigit()
+            Text(L("双方至少各有 3 个区间、5 个百分点才显示变化。正值表示同等额度对应的 API 估值更高。")).foregroundStyle(.secondary)
+        }.font(.caption)
     }
 }

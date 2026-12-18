@@ -19,7 +19,7 @@ export function unseal(raw,key,aad){
   try{const p=JSON.parse(raw);if(p.v!==1||p.zip!=='gzip')throw Error();const d=crypto.createDecipheriv('aes-256-gcm',key,Buffer.from(p.iv,'base64'));d.setAAD(Buffer.from(aad));d.setAuthTag(Buffer.from(p.tag,'base64'));return JSON.parse(gunzipSync(Buffer.concat([d.update(Buffer.from(p.data,'base64')),d.final()]),{maxOutputLength:4*1024*1024}).toString());}
   catch{throw Error('同步密钥错误或云端数据损坏');}
 }
-export function createCloudSync({home,analytics,secrets=syncSecrets(home),transport=githubSync,prepare=async()=>{},removeQuotaAccounts=()=>{},quotaAccounts=()=>[],now=Date.now}={}){
+export function createCloudSync({home,analytics,reserve,secrets=syncSecrets(home),transport=githubSync,prepare=async()=>{},removeQuotaAccounts=()=>{},quotaAccounts=()=>[],now=Date.now}={}){
   const file=path.join(home,'cloud-sync.json'),cacheFile=path.join(home,'cloud-sync-cache.json');
   let config={version:1,enabled:false,provider:'repository',repository:'',gistId:'',intervalMinutes:15,startup:true,deviceId:crypto.randomBytes(16).toString('hex'),deviceName:os.hostname(),statisticsMode:'current',includeUnassigned:false,excludedAccounts:[],excludedSyncAccounts:[],excludedDevices:[],accounts:[],deviceList:[],...readJSON(file,{})};
   let cache=readJSON(cacheFile,{target:null,shards:{},uploaded:{}}),pending,timer,closed=false,controller,failures=0,derivedKey;
@@ -48,6 +48,7 @@ export function createCloudSync({home,analytics,secrets=syncSecrets(home),transp
     for(const m of manifests){
       const doc=unseal(await remote.read(m.name),key,`${group}/${m.device}/manifest`);
       if(doc.version!==2||!Array.isArray(doc.accounts)||doc.accounts.length>100||!/^.{1,80}$/u.test(doc.name||''))throw Error('Invalid sync directory');
+      reserve?.merge(doc.quotaReserve);
       const devices=new Map(config.deviceList.map(d=>[d.id,d]));devices.set(m.device,{...devices.get(m.device),id:m.device,name:doc.name});config.deviceList=[...devices.values()];
       for(const p of doc.accounts){
         const summary=accountSummary(p,now());if(!summary)throw Error('Invalid sync account');
@@ -64,7 +65,7 @@ export function createCloudSync({home,analytics,secrets=syncSecrets(home),transp
     if(known.size>100)throw Error('同步账号超过 100 个');
     config.accounts=[...known.values()];
     const localQuotas=quotaAccounts();
-    const doc={version:2,name:config.deviceName,accounts:config.accounts.map(p=>{
+    const doc={version:2,name:config.deviceName,...(reserve?{quotaReserve:reserve.export()}:{}),accounts:config.accounts.map(p=>{
       if(config.excludedSyncAccounts.includes(p.id))return {id:p.id};
       const observations=localQuotas.filter(q=>p.scopes?.includes(q.scope));if(p.quota)observations.push(p.quota);
       const local=observations.sort((a,b)=>b.updatedAt-a.updatedAt)[0];

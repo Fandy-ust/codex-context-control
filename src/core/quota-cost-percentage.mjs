@@ -1,3 +1,4 @@
+import {costScale,costStats} from './quota-smoothing.mjs';
 import {finite,HOUR,lowerBound} from './quota-statistics.mjs';
 
 // Match cumulative, rounded quota changes to local API estimates. Never divide
@@ -24,6 +25,27 @@ export function quotaCostPercentage(rows,requests,{role,start,end,timeAxis}) {
     previous=row;
   }
   return {id:'outlook-cost-'+role,title:'每消耗 1% 的预估费用',kind:'line',wide:true,xLabel:'时间',yLabel:'USD / 1%',timeAxis,xMin:start,xMax:end,
-    yMax:Math.max(0.0001,points.reduce((max,p)=>Math.max(max,p.y),0)*1.1),points,empty:'暂无可比较的费用与额度记录',
-    guide:['每个点：同一区间的本机 API 预估费用 ÷ 额度消耗百分点。','仅比较累计变化至少 1% 且费用完整的区间；重置、回退和断档分开显示。','仅含本机记录，可能遗漏其他设备的使用；仅供参考，不是订阅账单。']};
+    yMax:costScale(points),...costStats(points),points,empty:'暂无可比较的费用与额度记录',
+    guide:['每个点：同一区间的已记录的 Codex API 预估费用 ÷ 额度消耗百分点。','仅比较累计变化至少 1% 且费用完整的区间；重置、回退和断档分开显示。','分母包含共享额度消耗，Chat、Work 或未同步请求可能拉低比值。']};
+}
+
+// Combine only adjacent, fully priced intervals. A jump is indivisible:
+// its actual denominator is retained even if it exceeds the selected step.
+export function groupCostChart(chart,step){
+ if(!Number.isInteger(step)||step<1||step>10)throw Error('Invalid quota step');
+ if(step===1)return {...chart,step};
+ const points=[];
+ let batch=null;
+ for(const p of chart.points){
+  if(!batch||batch.segment!==p.segment||batch.series!==p.series||batch.at!==p.intervalStart)
+   batch={intervalStart:p.intervalStart,segment:p.segment,series:p.series,costUSD:0,quotaPP:0};
+  batch.at=p.at;batch.costUSD+=p.costUSD;
+  batch.quotaPP=Math.round((batch.quotaPP+p.quotaPP)*10000)/10000;
+  if(batch.quotaPP>=step){
+   points.push({...p,...batch,y:batch.costUSD/batch.quotaPP});
+   batch=null;
+  }
+ }
+ // Summaries include valid tails so changing the chart cannot change the estimate.
+ return {...chart,step,points,yMax:costScale(points),empty:chart.points.length&&!points.length?'连续样本不足，请调小分组或扩大日期范围':chart.empty};
 }

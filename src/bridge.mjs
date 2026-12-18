@@ -1,3 +1,4 @@
+import {reserveMessage} from './core/quota-reserve-message.mjs';
 import {listPickerModels} from './picker-models.mjs';
 import {createQuotaObserver} from './passive-quota.mjs';
 import readline from 'node:readline';
@@ -34,6 +35,7 @@ export class Bridge {
   constructor(child,input,output,publish=async()=>({}),resolveFork=async()=>null,options={}) {
     this.child=child;this.input=input;this.output=output;this.publish=publish;this.records=new Map();this.userQuestions=new Map();this.internal=new Map();this.external=new Map();this.sequence=0;this.prefix=`context-control:${randomUUID()}:`;
     this.resolveFork=resolveFork;this.contextCeiling=options.contextCeiling===1;this.resolveNewChatBudget=options.resolveNewChatBudget;this.nativeBudgetSupport=options.nativeBudgetSupport===true;
+    this.reserveBlocked=id=>options.reserveBlocked?.(this.quotaObserver.snapshot,id);
     this.quotaObserver=createQuotaObserver(options.observeQuota);
     this.saveRejectedInput=options.saveRejectedInput;this.resolveCompensation=options.resolveCompensation;this.accountingWindowLimit=options.accountingWindowLimit;this.resolveUsage=options.resolveUsage;this.onContextOperation=options.onContextOperation;this.onContextHookResult=options.onContextHookResult;this.reportContextCompaction=options.reportContextCompaction;
     this.pressureRecovery=createPressureRecovery({
@@ -57,6 +59,7 @@ export class Bridge {
     let m;try{m=JSON.parse(line);}catch{this.writeBackend(line);return;}
     if(!m||typeof m!=='object'||Array.isArray(m)){this.writeBackend(line);return;}
     if(!m.method&&m.id!=null&&this.userQuestions.has(key(m.id))){const r=this.records.get(this.userQuestions.get(key(m.id)));this.userQuestions.delete(key(m.id));if(r){r.inputEpoch=(r.inputEpoch??0)+1;this.notify(r);}}
+    if((m.method==='turn/start'||m.method==='turn/steer')&&this.reserveBlocked(m.params?.threadId)){this.rejectTurn(m,reserveMessage);return;}
     if(this.accountTransition&&(blockedMethods.has(m.method)||m.method==='thread/start'||m.method==='thread/compact/start')){this.rejectTurn(m,'账号切换正在进行，请稍后重试');return;}
     if(this.resolveNewChatBudget&&m.method==='thread/start'&&m.id!=null&&isNewUserChat(m.params)&&!preparedFork?.newChat){this.prepareNewChat(m).catch(error=>this.rejectTurn(m,error.message));return;}
     if((this.contextCeiling||this.nativeBudgetSupport)&&m.method==='thread/resume'&&m.id!=null&&m.params?.threadId&&!m.params?.path&&!m.params?.ephemeral&&!preparedFork?.resume){this.prepareResume(m).catch(error=>this.rejectTurn(m,error.message));return;}
@@ -381,6 +384,18 @@ export class Bridge {
     if(policy){r.seed.config=config;this.rememberAppliedBudget(r,policy,resolved.model);}
     await this.notify(r);this.schedule(r);return {ok:true};
   }
+  async continueInterrupted({id,turnId,executionId}){
+    await this.prepareAutomatic(id);
+    const r=this.records.get(id);
+    if(!r||r.status!=='idle'||r.locked||r.initializing||['starting','running'].includes(r.automaticTask?.status))throw Error('请等待聊天空闲');
+    const epoch=r.inputEpoch;
+    const {thread}=await this.rpc('thread/read',{threadId:id,includeTurns:true});
+    const latest=thread?.turns?.at(-1);
+    if(thread?.id!==id||latest?.id!==turnId||latest.status!=='interrupted'||r.inputEpoch!==epoch||
+       r.turnId&&r.turnId!==turnId)throw Error('聊天已有新进度，请打开原聊天核对');
+    return this.startAutomatic(id,{executionId,taskId:executionId,resumeFrom:{turnId,epoch},
+      prompt:'继续上次因额度保护中断的任务。先检查已有进度和操作结果，避免重复执行，沿用原任务的要求和授权范围。'});
+  }
   async prepareAutomaticContext(id,task){
     const r=this.records.get(id),generation=r.usageGeneration??0;
     r.automaticTask={executionId:task.executionId,taskId:task.taskId,status:'starting',preparingContext:true};await this.notify(r);
@@ -392,6 +407,8 @@ export class Bridge {
     catch(error){r.automaticTask.status='error';r.automaticTask.error=error.message;await this.notify(r);throw error;}
   }
   checkScheduledTask(r,task){
+    if(task.resumeFrom&&(r.inputEpoch!==task.resumeFrom.epoch||r.turnId&&r.turnId!==task.resumeFrom.turnId||
+       r.status!=='idle'||this.accountTransition||this.reserveBlocked(r.id)))throw Error('额度或聊天状态已变化，请检查后重试');
     const s=task.schedule;if(!s)return;
     if(r.policy?.enabled!==false&&r.policy&&r.appliedRevision!==r.policy.revision)throw Object.assign(Error('Scheduled budget is not loaded.'),{code:'SCHEDULE_CHANGED'});
     if(s.compactionOperationId&&!r.completedContextOps?.has(s.compactionOperationId))throw Object.assign(Error('Scheduled compaction completion is unverified.'),{code:'SCHEDULE_CHANGED'});
@@ -416,7 +433,7 @@ export class Bridge {
     if(r.policy&&r.appliedRevision!==r.policy.revision){
       if(this.sameRuntimeBudget(r,r.policy)){r.appliedRevision=r.policy.revision;r.revision=r.policy.revision;}
       else await this.apply(r);
-      if(r.phase==='needs_compaction'&&!contextPrepared){if(task.schedule)throw Error('Scheduled continuation requires another context decision.');return this.prepareAutomaticContext(id,task);}
+      if(r.phase==='needs_compaction'&&!contextPrepared){if(task.resumeFrom)throw Error('请先压缩原聊天');if(task.schedule)throw Error('Scheduled continuation requires another context decision.');return this.prepareAutomaticContext(id,task);}
       // A fresh usage record can only arrive after the next turn. Like a manual
       // turn, allow that observation under the runtime's current configuration;
       // do not shrink/reload history without preflight or mark the task failed.
@@ -447,14 +464,14 @@ export class Bridge {
     r.automaticTask={executionId:task.executionId,taskId:task.taskId,status:'starting',...(task.schedule?{scheduleId:task.schedule.id,submitted:false}:{})};await this.notify(r);let turnSubmitted=false;
     try{
       if(this.resolveCompensation&&r.policy){r.locked=true;try{await this.syncCompensation(r,selectedModel);}finally{r.locked=false;}}
-      if(this.contextCeiling||r.compensation?.enabled){const policy=this.turnPolicy(r);const logical=this.turnWindow(r,policy);const incoming=incomingTokens(input),cap=Math.min(logical??r.expectedWindow??r.observedWindow??MAX_CONTEXT_INPUT,this.contextCeiling?MAX_CONTEXT_INPUT:Number.MAX_SAFE_INTEGER),reserve=Math.max(policy?.reserve??MIN_CONTEXT_RESERVE,MIN_CONTEXT_RESERVE);if(incoming==null||incoming+reserve>=cap)throw Error('新输入本身已接近上下文上限，请拆分输入。');if(!(task.schedule?.compactionOperationId&&r.usageFresh===false)&&this.turnUsage(r)+incoming+reserve>=Math.min(cap,(policy?.compact??MAX_CONTEXT_COMPACT)+reserve)){if(task.schedule)throw Error('Scheduled continuation requires another context decision.');if(!contextPrepared)return this.prepareAutomaticContext(id,task);throw Error('压缩后上下文仍接近上限，已暂停任务');}}
+      if(this.contextCeiling||r.compensation?.enabled){const policy=this.turnPolicy(r);const logical=this.turnWindow(r,policy);const incoming=incomingTokens(input),cap=Math.min(logical??r.expectedWindow??r.observedWindow??MAX_CONTEXT_INPUT,this.contextCeiling?MAX_CONTEXT_INPUT:Number.MAX_SAFE_INTEGER),reserve=Math.max(policy?.reserve??MIN_CONTEXT_RESERVE,MIN_CONTEXT_RESERVE);if(incoming==null||incoming+reserve>=cap)throw Error('新输入本身已接近上下文上限，请拆分输入。');if(!(task.schedule?.compactionOperationId&&r.usageFresh===false)&&this.turnUsage(r)+incoming+reserve>=Math.min(cap,(policy?.compact??MAX_CONTEXT_COMPACT)+reserve)){if(task.resumeFrom)throw Error('请先压缩原聊天');if(task.schedule)throw Error('Scheduled continuation requires another context decision.');if(!contextPrepared)return this.prepareAutomaticContext(id,task);throw Error('压缩后上下文仍接近上限，已暂停任务');}}
       this.checkScheduledTask(r,task);if(task.schedule){if(r.automaticTask.status!=='starting'||r.status!=='idle'||[...this.external.values()].some(p=>p.threadId===id&&p.method==='turn/start'))throw Object.assign(Error('Scheduled handoff changed before submission.'),{code:'SCHEDULE_CHANGED'});params.turnTrigger='context_manager_schedule';params.parentTurnId=task.schedule.sourceTurnId;r.automaticTask.submitted=true;this.notify(r);}
       r.inputEpoch=(r.inputEpoch??0)+1;turnSubmitted=true;r.initialTurnWithoutHistory=false;const result=await this.rpc('turn/start',params);if(!result?.turn?.id)throw Error('运行时未返回任务轮次');Object.assign(r.sticky,pick(params,stickyFields));if(settings.model){r.model=selectedModel;r.modelInfo=null;r.usageFresh=false;}if(['starting','running'].includes(r.automaticTask.status)){r.automaticTask.turnId=result.turn.id;r.automaticTask.status=result.turn.status==='completed'?'completed':'running';r.status=r.automaticTask.status==='completed'?'idle':'active';r.turnId=result.turn.id;}await this.notify(r);return r.automaticTask;}
     catch(error){if(turnSubmitted&&!error.confirmed&&r.automaticTask.turnId&&r.status==='active')throw error;r.automaticTask.status='error';r.automaticTask.error=error.message;r.automaticTask.errorConfirmed=!turnSubmitted||error.confirmed===true;r.automaticTask.errorCode=error.errorCode??null;await this.notify(r);throw error;}
     finally{const queued=r.queue.splice(0);r.queueBytes=0;for(const line of queued)this.fromClient(line);}
   }
-  async interruptCurrentTurns(expectedTurns){
-    const active=[...this.records.values()].filter(r=>['active','inProgress'].includes(r.status));
+  async interruptCurrentTurns(expectedTurns,reserveOnly=false){
+    const active=[...this.records.values()].filter(r=>['active','inProgress'].includes(r.status)&&(!reserveOnly||this.reserveBlocked(r.id)));
     if(expectedTurns!=null&&expectedTurns!==JSON.stringify(active.map(r=>[r.id,r.turnId]).sort())){
       return {targeted:0,failed:active.length};
     }
@@ -486,6 +503,7 @@ export class Bridge {
     return listPickerModels(this.rpc.bind(this));
   }
   rpc(method,params,timeout=20000){
+    if(method==='turn/start'&&this.reserveBlocked(params?.threadId))return Promise.reject(Error(reserveMessage));
     const id=this.prefix+(++this.sequence);
     return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.internal.delete(key(id));reject(new Error(`${method} 超时`));},timeout);this.internal.set(key(id),{resolve,reject,timer});this.writeBackend(JSON.stringify({id,method,params}));});
   }

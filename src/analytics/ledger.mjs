@@ -237,16 +237,36 @@ export class QuotaLedger {
     // Account labels and encrypted identity envelopes are not report metadata.
     this.setMetadata('syncSelection',{enabled,deviceId,statisticsMode,includeUnassigned,excludedAccounts,excludedDevices,accounts:accounts.map(({id,scopes=[]})=>({id,scopes}))});
   }
-  read(days = 84) {
+  read(days = 84, history = null, refresh = false) {
     const cutoff = this.now() - Math.min(366, Math.max(1, days)) * DAY;
-    const local=this.localRead(cutoff),selection=this.metadata('syncSelection'),current=this.metadata('currentScope'),groups=this.metadata('accountGroups')||{};
+    history?.prepare(cutoff, refresh);
+    const local=history ? history.localRead(cutoff) : this.localRead(cutoff);
+    const selection=this.metadata('syncSelection'),current=this.metadata('currentScope'),groups=this.metadata('accountGroups')||{};
     const bindings=this.metadata('cloudBindings')||{},legacy=this.metadata('cloudBinding');
     if(legacy&&!bindings[legacy.account])bindings[legacy.account]=legacy;
+    // Only cache the selected shards. Local/remote filtering and account
+    // deduplication still run over the same ordered data on every change.
+    const shards = load => history ? history.shards(JSON.stringify([selection,current,groups,bindings,legacy,this.metadata('cloudSyncEnabled')]),cutoff,load) : load();
+    const mergeSnapshots = (rows,remote) => {
+      const snapshots = new Map();
+      const add = value => {
+        const key = history ? history.snapshotKey(value, snapshotId) : snapshotId(value);
+        snapshots.set(key,value);
+      };
+      for (const row of rows) add(row);
+      for (const shard of remote) for (const row of shard.snapshots) if (row.at >= cutoff) add(row);
+      return [...snapshots.values()].sort((a,b)=>a.at-b.at);
+    };
     if(!selection){
       const binding=this.metadata('cloudSyncEnabled')===false?null:legacy?.scope===current?legacy:null;
-      const remote=binding?this.db.prepare('SELECT data FROM cloud_shards WHERE account=? AND scope=?').all(binding.account,binding.scope).map(r=>JSON.parse(r.data)):[];
-      const snapshots=new Map([...local.snapshots,...remote.flatMap(r=>r.snapshots.map(s=>({...s,scope:binding.scope}))).filter(r=>r.at>=cutoff)].map(s=>[snapshotId(s),s]));
-      return {requests:mergeRequests(local.requests,remote.flatMap(r=>r.requests).filter(r=>r.at>=cutoff)),snapshots:[...snapshots.values()].sort((a,b)=>a.at-b.at),currentScope:current,progress:this.metadata('progress')||this.progress};
+      const remote=shards(()=>binding?this.db.prepare('SELECT data FROM cloud_shards WHERE account=? AND scope=?').all(binding.account,binding.scope).map(r=>{
+        const data=JSON.parse(r.data);
+        for(const p of data.snapshots)p.scope=binding.scope;
+        return data;
+      }):[]);
+      const requests = mergeRequests(local.requests,remote.flatMap(r=>r.requests).filter(r=>r.at>=cutoff));
+      // Pricing attaches estimates only to the returned report, never the cached input.
+      return {requests:history ? requests.map(r=>({...r})) : requests,snapshots:mergeSnapshots(local.snapshots,remote),currentScope:current,progress:this.metadata('progress')||this.progress};
     }
     const profiles=selection?.accounts||[];
     const matches=(p,scope)=>p.scopes?.some(s=>s===scope||groups[s]&&groups[s]===groups[scope]);
@@ -264,18 +284,30 @@ export class QuotaLedger {
     const localSnapshots=localEnabled?local.snapshots.filter(r=>scopeAllowed(r.scope)):[];
     const cloudEnabled=selection?selection.enabled:!!legacy;
     const ids=[...selectedIds];
-    const rows=cloudEnabled&&ids.length?this.db.prepare('SELECT * FROM cloud_shards WHERE account IN ('+ids.map(()=>'?').join(',')+') ORDER BY account,id').all(...ids).filter(r=>!selection.excludedDevices?.includes(r.id.split('/').at(-2))):[];
-    const remote=rows.map(r=>{const data=JSON.parse(r.data);return {...data,account:r.account,scope:bindings[r.account]?.scope||r.scope};});
+    const remote = shards(() => {
+      const rows=cloudEnabled&&ids.length?this.db.prepare('SELECT * FROM cloud_shards WHERE account IN ('+ids.map(()=>'?').join(',')+') ORDER BY account,id').all(...ids).filter(r=>!selection.excludedDevices?.includes(r.id.split('/').at(-2))):[];
+      return rows.map(r=>{
+        const data=JSON.parse(r.data);
+        for(const p of data.snapshots)p.scope=bindings[r.account]?.scope||r.scope;
+        return {...data,account:r.account};
+      });
+    });
     // Deduplicate within each account. The same response copied to another account
     // must never erase one of that account's records in an all-account report.
     const buckets=new Map();
     for(const r of localRequests){const account=profiles.find(p=>matches(p,r.scope))?.id||groups[r.scope]||r.scope||'unassigned';if(!buckets.has(account))buckets.set(account,[]);buckets.get(account).push(r);}
     for(const r of remote){if(!buckets.has(r.account))buckets.set(r.account,[]);buckets.get(r.account).push(...r.requests.filter(v=>v.at>=cutoff));}
     const requests=[...buckets].flatMap(([account,rows])=>mergeRequests(rows,[]).map(r=>({...r,id:selection?account+':'+r.id:r.id})));
-    const snapshots=new Map([...localSnapshots,...remote.flatMap(r=>r.snapshots.map(s=>({...s,scope:r.scope}))).filter(r=>r.at>=cutoff)].map(s=>[snapshotId(s),s]));
-    return {requests,snapshots:[...snapshots.values()].sort((a,b)=>a.at-b.at),currentScope:current,progress:this.metadata('progress')||this.progress};
+    return {requests,snapshots:mergeSnapshots(localSnapshots,remote),currentScope:current,progress:this.metadata('progress')||this.progress};
   }
-  localRead(cutoff=this.now()-RETENTION){return {requests:this.db.prepare('SELECT data FROM requests WHERE at>=? ORDER BY at,id').all(cutoff).map(p=>JSON.parse(p.data)),snapshots:this.db.prepare('SELECT data FROM snapshots WHERE at>=? ORDER BY at,id').all(cutoff).map(p=>JSON.parse(p.data))};}
+  localRead(cutoff=this.now()-RETENTION, before=Number.MAX_SAFE_INTEGER) {
+    const read = table => {
+      const query = this.db.prepare('SELECT data FROM '+table+' WHERE at>=? AND at<? ORDER BY at,id');
+      query.setReturnArrays?.(true);
+      return query.all(cutoff,before).map(row => JSON.parse(row[0] ?? row.data));
+    };
+    return {requests:read('requests'), snapshots:read('snapshots')};
+  }
   syncExport({claimLegacy=false,scopes}={}){
     const scope=scopes?.[0]||this.metadata('currentScope');if(!scope||scope==='unidentified')throw Error('请先读取有效的 Codex 账号额度');
     if(claimLegacy){

@@ -1,6 +1,6 @@
 {
   "name": "codex-context-control",
-  "version": "0.28.21",
+  "version": "0.28.36",
   "private": true,
   "type": "module",
   "description": "Local Codex extension for context control and quota-aware task queues",
@@ -8,6 +8,7 @@
     "node": ">=22.15.0"
   },
   "scripts": {
+    "build:statistics": "node scripts/build-statistics.mjs",
     "test": "node --test test/*.test.mjs",
     "test:integration": "node --test test/integration.test.mjs",
     "build:mac": "node scripts/build-mac.mjs",

@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {readHistory} from './context-history.mjs';
 export {readHistory,createHistoryCache} from './context-history.mjs';
-import {Tiktoken} from 'js-tiktoken/lite';
+import {createTokenCounter} from './statistics-runtime.mjs';
 import ranks from 'js-tiktoken/ranks/o200k_base';
 import {estimateConversation} from './cost-estimate.mjs';
 
@@ -13,7 +13,7 @@ const tokens=text=>{
   if(!text)return 0;
   const key=createHash('sha256').update(text).digest('hex');
   if(tokenCounts.has(key)){tokenMetrics.hits++;return tokenCounts.get(key);}
-  const count=(encoder??=new Tiktoken(ranks)).encode(text,[],[]).length;
+  const count=(encoder??=createTokenCounter(ranks))(text);
   tokenMetrics.misses++;tokenCounts.set(key,count);if(tokenCounts.size>20000)tokenCounts.delete(tokenCounts.keys().next().value);
   return count;
 };

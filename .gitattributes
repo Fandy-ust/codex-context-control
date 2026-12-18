@@ -5,3 +5,5 @@
 *.md text eol=lf
 *.yml text eol=lf
 *.plist text eol=lf
+*.wasm binary
+*.rs text eol=lf

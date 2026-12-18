@@ -3,7 +3,11 @@ import {createModelRestart} from './model-restart.mjs';
 import {hotChatIds,HOT_CHAT_LIMIT} from './core/hot-chats.mjs';
 import {CodexRestore} from './codex-restore.mjs';
 import {CodexPowerProtection} from './codex-power-protection.mjs';
+import {createInterruptedChats} from './interrupted-chats.mjs';
+import {createQuotaReserve,createReserveLogin,reserveMessage} from './quota-reserve.mjs';
 import {createPassiveQuotaStore} from './passive-quota-store.mjs';
+import {sidebarQuotaState} from './quota-display.mjs';
+import {createDesktopQuotaReader} from './desktop-quota-cache.mjs';
 import {stopForCredits} from './credits-stop.mjs';
 import {createCreditsProtection} from './credits-protection.mjs';
 import {integrationLog} from './diagnostic-log.mjs';
@@ -127,31 +131,88 @@ export async function startDaemon() {
   const quota=createQuotaManager({read:()=>passiveQuota.read(),home:root,isConnected:at=>[...bridges.values()].some(b=>b.quotaObservedAt===at),onObservation:async observation=>{const scope=await quotaAnalytics.record(observation);await cloudSync.command({action:'status'}).catch(()=>{});return scope;}});
   let creditsProtection=null;
   const activationFile=path.join(root,'quota-activation.json');
-  const quotaActivation=createQuotaActivation({load:()=>{try{return readJSON(activationFile,{});}catch{return {};}},save:value=>atomicJSON(activationFile,value),quota,probe:runQuotaProbe,protection:()=>creditsProtection?.state()??null,recommend:()=>quotaAnalytics.activationRecommendation()});
+  const quotaActivation=createQuotaActivation({load:()=>{try{return readJSON(activationFile,{});}catch{return {};}},save:value=>atomicJSON(activationFile,value),quota,probe:async options=>{if(reserve.state().blocked)throw Error(reserveMessage);return runQuotaProbe(options);},protection:()=>creditsProtection?.state()??null,recommend:()=>quotaAnalytics.activationRecommendation()});
   let accountTransition=false,queueAccountAuto=null,autoPrepared=[];
   const activationTimer=setInterval(()=>{if(!accountTransition&&!queueAccountAuto?.state().busy)void quotaActivation.tick().catch(()=>{});},10000);activationTimer.unref();
-  const cloudSync=createCloudSync({home:root,analytics:quotaAnalytics,quotaAccounts:()=>quota.state().accounts,prepare:()=>quota.refresh(true),removeQuotaAccounts:scopes=>quota.removeAccounts(scopes)});
-  // Hydrate saved accounts without opening a new ledger in an empty installation.
-  if(fs.existsSync(path.join(root,'quota-history.sqlite')))void cloudSync.command({action:'status'}).catch(()=>{});
+  const reserveLogin=createReserveLogin(root,passiveQuota);
+  const reserve=createQuotaReserve({home:root,read:reserveLogin.read});
+  const interruptedFile=path.join(root,'interrupted-chats.json');
+  const interrupted=createInterruptedChats({
+    load:()=>readJSON(interruptedFile,[]),save:rows=>atomicJSON(interruptedFile,rows),
+    resume:async(item,executionId,login)=>{
+      const {id,turnId}=item;
+      const policy=reserve.state();
+      if(!login||login!==policy.login||accountTransition||queueAccountAuto.state().busy||codexRestore.active)throw Error('请等待当前账号确认后重试');
+      if(reserve.blocked(id,policy)||creditsProtection.state().busy)throw Error(reserveMessage);
+      const credits=quotaActivation.state().config;
+      const windows=policy.periods.filter(p=>p.known);
+      if(!windows.length)throw Error('额度尚未确认，请等待 Codex 同步');
+      if(credits.stopOnCreditsEnabled&&(credits.creditsTrigger==='either'?windows.some(w=>w.remaining===0):windows.every(w=>w.remaining===0)))throw Error('已达到 Credits 保护条件');
+      if(!queueSupported(id)||!bridges.get(queuePeers(id)[0])?.resumeInterrupted)throw Error('请启动或重启 Codex 后继续');
+      const release=await taskQueues.suspend();
+      try{
+        await taskQueues.resumeInterrupted(item,executionId,()=>queueCall(id,'resume-interrupted',{turnId,executionId}));
+      }finally{release();}
+    }
+  });
+  const reserveState=ids=>({...reserve.state(ids),interrupted:interrupted.list()});
+  const watchInterrupted=id=>interrupted.watch(store.data.threads[id]);
+  const reserveStops=new WeakMap();
+  function enforceReserve(){
+    const policy=reserve.state();
+    if(accountTransition||queueAccountAuto?.state().busy||!policy.blocked||!policy.reached||!policy.stopRunning)return;
+    const reading=reserveLogin.read();
+    const identity=reading.account.email||reading.account.id;
+    for(const [peer,bridge] of bridges){
+      if(!identity||bridge.quotaIdentity!==identity||bridge.creditsStopVersion!==1)continue;
+      const active=[...bridge.ids].filter(id=>reserve.blocked(id,policy)&&['active','inProgress'].includes(store.data.threads[id]?.status));
+      if(!active.length){reserveStops.delete(peer);continue;}
+      const key=JSON.stringify(active.map(id=>[id,store.data.threads[id]?.turnId]).sort());
+      if(reserveStops.get(peer)===key)continue;
+      active.forEach(watchInterrupted);
+      reserveStops.set(peer,key);
+      peer.call('credits-stop',{expectedTurns:key,reserveOnly:true},15000).then(result=>{if(result?.failed)reserveStops.delete(peer);}).catch(()=>reserveStops.delete(peer));
+    }
+  }
+  const reserveTimer=setInterval(enforceReserve,1500);reserveTimer.unref();
+  const cloudSync=createCloudSync({home:root,reserve,analytics:quotaAnalytics,quotaAccounts:()=>quota.state().accounts,prepare:()=>quota.refresh(true),removeQuotaAccounts:scopes=>quota.removeAccounts(scopes)});
+  // Keep empty installations lazy. Hydrate saved account filters before
+  // warming numeric history in the existing worker, off the UI path.
+  if (fs.existsSync(path.join(root,'quota-history.sqlite'))) {
+    void cloudSync.command({action:'status'}).then(() => {
+      if (root === defaultRoot()) return quotaAnalytics.warm();
+    }).catch(()=>{});
+  }
   function observedAccountQuota(value){
     const {accounts:profiles,deviceList}=cloudSync.state(),result=new Map();
     for(const profile of profiles){const candidates=value.accounts.filter(a=>profile.scopes?.includes(a.scope));if(profile.quota)candidates.push(profile.quota);if(profile.remoteQuota&&!profile.scopes?.includes(value.accountScope))candidates.push(profile.remoteQuota);candidates.sort((a,b)=>b.updatedAt-a.updatedAt);const account=candidates[0]||{scope:profile.scopes?.[0]||'cloud:'+profile.id,buckets:[],updatedAt:null};if(account)result.set(profile.id,{...account,current:profile.scopes?.includes(value.accountScope)||false,label:profile.customName||profile.label||account.label,email:profile.label||account.label,showQuota:profile.showQuota!==false,creditBaselines:account.remote?account.creditBaselines||{}:value.accounts.find(a=>a.scope===account.scope)?.creditBaselines||{},sourceName:deviceList?.find(d=>d.id===account.sourceDevice)?.name});}
     for(const account of value.accounts)if(!profiles.some(p=>p.scopes?.includes(account.scope)))result.set(account.scope,account);
     return {...value,accounts:[...result.values()].sort((a,b)=>Number(b.current)-Number(a.current)||b.updatedAt-a.updatedAt)};
   }
-  function accountQuotaState(){
+  const desktopQuota=root===defaultRoot()?createDesktopQuotaReader():null;
+  function accountQuotaState(display=false){
     const value=quota.state(),views=accountQuotaViews(accountSwitcher.state(),observedAccountQuota(value));
-    return {...quotaWithSavedSignIns(views),...localQuotaAccounts(accountSwitcher.quotaProfiles(),value)};
+    const profiles=accountSwitcher.quotaProfiles();
+    const snapshot=display&&!accountTransition&&!queueAccountAuto?.state().busy&&desktopQuota?.(profiles.current);
+    const result={...quotaWithSavedSignIns(views),...localQuotaAccounts(profiles,value)};
+    if(snapshot){
+      const view=sidebarQuotaState({...result,desktopSnapshot:snapshot});
+      if(view.accounts!==result.accounts){
+        const {desktopSnapshot,localAccounts,...sidebarView}=view;
+        return {...result,sidebarView};
+      }
+    }
+    return result;
   }
   const queueFile=path.join(root,'task-queues.json');
   function queuePeers(id){const ownersForThread=owners.get(id)||[];return ownersForThread.length?ownersForThread:[...bridges.keys()].filter(peer=>supportsTaskQueues(bridges.get(peer)));}
   function queueSupported(id){const peers=queuePeers(id);return peers.length===1&&supportsTaskQueues(bridges.get(peers[0]));}
   function queueRestartRequired(id){const peers=(owners.get(id)||[]).length?owners.get(id):[...bridges.keys()];return peers.length===1&&!supportsTaskQueues(bridges.get(peers[0]));}
   const queueCall=(id,op,params)=>{const peers=queuePeers(id);if(peers.length!==1)throw Error('需要唯一的已接入运行时');if(!queueSupported(id))throw Error(QUEUE_RUNTIME_RESTART);return peers[0].call(op,{id,...params},30000);};
-  const taskQueues=createTaskQueues({creditsConfig:()=>quotaActivation.state().config,load:()=>{try{return readJSON(queueFile,{});}catch{return {};}},save:value=>atomicJSON(queueFile,value),quota,thread:id=>{if(!Object.hasOwn(store.data.threads,id))store.refreshMetadata(false,[id]);return Object.hasOwn(store.data.threads,id)?{...store.publicThread(id,owners),taskQueueSupported:queueSupported(id),taskQueueRestartRequired:queueRestartRequired(id),queueCanLoad:!(owners.get(id)||[]).length&&queueSupported(id)}:null;},prepare:id=>queueCall(id,'queue-prepare',{}),canDispatch:id=>operations.pending(id).some(o=>o.kind==='compact')?'等待已确认的上下文整理':!creditsProtection?.state().busy&&(queueAccountAuto?.dispatchAllowed()??true),operation:(chatId,operationId)=>operations.get(operationId,chatId),canSwitchAccounts:()=>queueAccountAuto?.state().enabled===true,start:(id,task)=>queueCall(id,'queue-start',{task}),interrupt:(id,executionId)=>queueCall(id,'queue-interrupt',{executionId}),inhibit:createQueueSleepInhibitor()});
+  const taskQueues=createTaskQueues({creditsConfig:()=>quotaActivation.state().config,load:()=>{try{return readJSON(queueFile,{});}catch{return {};}},save:value=>atomicJSON(queueFile,value),quota,thread:id=>{if(!Object.hasOwn(store.data.threads,id))store.refreshMetadata(false,[id]);return Object.hasOwn(store.data.threads,id)?{...store.publicThread(id,owners),taskQueueSupported:queueSupported(id),taskQueueRestartRequired:queueRestartRequired(id),queueCanLoad:!(owners.get(id)||[]).length&&queueSupported(id)}:null;},prepare:id=>queueCall(id,'queue-prepare',{}),canDispatch:id=>reserve.blocked(id)?reserveMessage:operations.pending(id).some(o=>o.kind==='compact')?'等待已确认的上下文整理':!creditsProtection?.state().busy&&(queueAccountAuto?.dispatchAllowed()??true),operation:(chatId,operationId)=>operations.get(operationId,chatId),canSwitchAccounts:()=>queueAccountAuto?.state().enabled===true,start:(id,task)=>queueCall(id,'queue-start',{task}),interrupt:(id,executionId)=>{watchInterrupted(id);return queueCall(id,'queue-interrupt',{executionId});},inhibit:createQueueSleepInhibitor()});
   const creditsFile=path.join(root,'credits-protection.json');
   creditsProtection=createCreditsProtection({load:()=>readJSON(creditsFile,{}),save:value=>atomicJSON(creditsFile,value),quota,config:()=>quotaActivation.state().config,
-    stop:({scope})=>stopForCredits({queues:taskQueues,quota,bridges},scope)});
+    stop:({scope})=>stopForCredits({queues:taskQueues,quota,bridges,watchInterrupted},scope)});
   const creditsTimer=setInterval(()=>{if(!accountTransition&&!queueAccountAuto?.state().busy)void creditsProtection.tick().catch(()=>{});},3000);creditsTimer.unref();
   let analyticsTimer;
   function switchBlockers({automatic=false}={}){
@@ -168,7 +229,11 @@ export async function startDaemon() {
     return automaticAccountProcesses({bridges:[...bridges.values()]});
   }
   const accountSwitcher=createAccountSwitcher({home:root,codexHome,openDesktop:launchDesktop,
-    quiesce:async()=>{accountTransition=true;let resumeQueues;try{resumeQueues=await taskQueues.suspend();const resume=await quota.suspend();return async()=>{try{for(const peer of autoPrepared)await peer.call('account-release',{},2000).catch(()=>{});}finally{autoPrepared=[];resume();resumeQueues();accountTransition=false;}};}catch(error){resumeQueues?.();accountTransition=false;throw error;}},
+    onSwitched:(profile,observation)=>{
+      quota.invalidate();
+      reserveLogin.bind(profile,observation,true);
+    },
+    quiesce:async()=>{if(interrupted.busy())throw Error('请等待中断任务提交完成');accountTransition=true;let resumeQueues;try{resumeQueues=await taskQueues.suspend();const resume=await quota.suspend();return async()=>{try{for(const peer of autoPrepared)await peer.call('account-release',{},2000).catch(()=>{});}finally{autoPrepared=[];resume();resumeQueues();accountTransition=false;}};}catch(error){resumeQueues?.();accountTransition=false;throw error;}},
     prepareSwitch:async context=>{
       context.shutdownPass=(context.shutdownPass??0)+1;
       integrationLog('account_switch.shutdown',{pass:context.shutdownPass,automatic:context.automatic===true});
@@ -192,11 +257,12 @@ export async function startDaemon() {
       if(context?.automatic&&!context.authorized?.())throw Error('队列状态已变化，自动切换已取消');
       const blockers=switchBlockers(context);if(blockers.length){integrationLog('account_switch.blocked',{pass:context?.shutdownPass??0,automatic:context?.automatic===true,bridgeCount:bridges.size,processes:accountProcesses().map(({pid,executable})=>({pid,executable})),blockers});throw Error(blockers.join('；'));}
     }});
+  reserveLogin.bind(accountSwitcher.quotaProfiles().current);
   function currentQueueAccount(){const q=accountQuotaState();return {id:q.accounts.find(a=>a.current)?.loginId??null,quota:q};}
   const autoSwitchFile=path.join(root,'queue-account-switch.json');
   queueAccountAuto=createQueueAccountSwitch({load:()=>{try{return readJSON(autoSwitchFile,{});}catch{return {};}},save:value=>atomicJSON(autoSwitchFile,value),queues:taskQueues,current:currentQueueAccount,profiles:()=>accountSwitcher.state().profiles,
     inspect:id=>accountSwitcher.inspect(id),ready:readyForAutoSwitch,openDesktop:async()=>{await launchDesktop();accountSwitcher.opened(accountSwitcher.state().activeId);},
-    switchAccount:async(id,context)=>{try{return await accountSwitcher.command({action:'switch',id,confirmed:true,open:false},context);}finally{passiveQuota.invalidate();quota.invalidate();}},
+    switchAccount:async(id,context)=>{await accountSwitcher.command({action:'switch',id,confirmed:true,open:false},context);await quota.sync();},
     refreshCurrent:async()=>{await quota.refresh(true);return currentQueueAccount();}});
   const restartModels=createModelRestart({
     bridges,queues:taskQueues,launch:launchDesktop,
@@ -205,7 +271,7 @@ export async function startDaemon() {
   });
   const accountAutoTimer=setInterval(()=>{if(!codexModelRefresh)void queueAccountAuto.tick().catch(()=>{});},3000);accountAutoTimer.unref();
   function taskQueueState(){return {...taskQueues.list(),accountSwitch:queueAccountAuto.state()};}
-  if(root===defaultRoot()){const scan=async()=>{let delay=10000;try{const progress=await quotaAnalytics.scan({includeIds:criticalThreadIds()});if(progress.pending)delay=1000;}catch{}analyticsTimer=setTimeout(scan,delay);analyticsTimer.unref();};analyticsTimer=setTimeout(scan,3000);analyticsTimer.unref();}
+  if(root===defaultRoot()){const scan=async()=>{let delay=10000;try{const progress=await quotaAnalytics.scan({includeIds:criticalThreadIds(),warm:true});if(progress.pending)delay=1000;}catch{}analyticsTimer=setTimeout(scan,delay);analyticsTimer.unref();};analyticsTimer=setTimeout(scan,3000);analyticsTimer.unref();}
   if(root===defaultRoot()){const initial=setTimeout(()=>quota.refresh().catch(()=>{}),1500);initial.unref();const polling=setInterval(()=>quota.refresh().catch(()=>{}),10000);polling.unref();}
   const updater=createUpdateManager({current:JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url))).version});
   if(root===defaultRoot()){const timer=setTimeout(()=>updater.check().catch(()=>{}),5000);timer.unref();const interval=setInterval(()=>updater.check().catch(()=>{}),6*60*60*1000);interval.unref();}
@@ -301,11 +367,12 @@ export async function startDaemon() {
     // Keep background monitoring light: speed sampling is needed only while the tray menu is visible.
     try{if(JSON.parse(fs.readFileSync(path.join(root,'ui-status.json'),'utf8')).menuWindowVisible===true)responseSpeeds.observe(threads);}catch{}
     const chatCatalog=includeCatalog&&catalogRevision!==store.catalogRevision?store.sidebarCatalog():null;
-    return {...(includeCatalog?{catalogRevision:store.catalogRevision,chatCatalog}:{}),hotChats:{limit:HOT_CHAT_LIMIT,returned:threads.length},apiVersion:CONTROL_API_VERSION,capabilities:{agentContext:true,contextOperations:true,contextSchedules:true,reasoningBudget:true,visibleBudget:true,quotaAnalytics:true,creditBaseline:true,taskQueues:true,queueAccountSwitch:true,compactionCompensation:false},quotaActivation:quotaActivation.state(),taskQueues:taskQueueState(),queueModels:pickerModels(),costPricingMode:pricingMode,buildId,quota:accountQuotaState(),update:updater.status(),newChatDefaults:newChatDefaults(),newChatDefaultsLimits:newChatDefaultLimits(defaultModel()),newChatDefaultsPending:[...bridges.values()].some(b=>!b.newChatDefaultsVersion),version,bridgeCount:bridges.size,contextExtension:ext,contextReminders:contextReminders.status(),compactionCompensation:compensation.status([...bridges.values()],threads),contextCeilingPending:ext.pending,runtimeFix:fix,bridges:[...bridges.values()].map(b=>({pid:b.pid,version:b.version??null,runtimeFixId:b.runtimeFixId??null})),threads,sidebar:store.projects.sidebar(threads)};
+    return {...(includeCatalog?{catalogRevision:store.catalogRevision,chatCatalog}:{}),hotChats:{limit:HOT_CHAT_LIMIT,returned:threads.length},apiVersion:CONTROL_API_VERSION,capabilities:{agentContext:true,contextOperations:true,contextSchedules:true,reasoningBudget:true,visibleBudget:true,quotaAnalytics:true,creditBaseline:true,taskQueues:true,queueAccountSwitch:true,compactionCompensation:false},quotaReserve:reserveState(ids),quotaActivation:quotaActivation.state(),taskQueues:taskQueueState(),queueModels:pickerModels(),costPricingMode:pricingMode,buildId,quota:accountQuotaState(true),update:updater.status(),newChatDefaults:newChatDefaults(),newChatDefaultsLimits:newChatDefaultLimits(defaultModel()),newChatDefaultsPending:[...bridges.values()].some(b=>!b.newChatDefaultsVersion),version,bridgeCount:bridges.size,contextExtension:ext,contextReminders:contextReminders.status(),compactionCompensation:compensation.status([...bridges.values()],threads),contextCeilingPending:ext.pending,runtimeFix:fix,bridges:[...bridges.values()].map(b=>({pid:b.pid,version:b.version??null,runtimeFixId:b.runtimeFixId??null})),threads,sidebar:store.projects.sidebar(threads)};
   }
   async function handle(peer,op,p) {
     if(op==='ping')return {ok:true,version,buildId};
     if(op==='contextReminderHook'){
+      if(p.hook_event_name==='UserPromptSubmit'&&reserve.blocked(p.session_id))return {decision:'block',reason:reserveMessage};
       if(!contextReminders.enabled()||typeof p.session_id!=='string'||!Object.hasOwn(store.data.threads,p.session_id))return {};
       let thread=publicThread(p.session_id,undefined,false);
       // Prompt-submit hooks can precede turn/started on the RPC stream.
@@ -333,7 +400,7 @@ export async function startDaemon() {
         }
         return {};
       }
-      if(!['interrupt','resume'].includes(p.stage)||accountTransition||codexRestore.active||queueAccountAuto.state().busy||creditsProtection.state().busy)return {};
+      if(reserve.blocked(p.id)||!['interrupt','resume'].includes(p.stage)||accountTransition||codexRestore.active||queueAccountAuto.state().busy||creditsProtection.state().busy)return {};
       const gate=taskQueues.scheduleQuotaGate(p.id),accountScope=quota.state().accountScope;
       return {allowed:gate.valid&&!gate.blocked&&!!accountScope&&accountScope!=='unidentified',accountScope};
     }
@@ -362,14 +429,14 @@ export async function startDaemon() {
       }catch(error){store.data.policies=oldPolicies;store.data.newChatDefaults=oldDefaults;store.data.extensionRestore=oldRestore;extension.setEnabled(previous);throw error;}
       return extensionState();
     }
-    if(op==='registerBridge'){const first=bridges.size===0;const entry={ids:new Set(),modelListVersion:p.modelListVersion===1?1:null,pid:p.pid,reasoningBudgetVersion:p.reasoningBudgetVersion===1?1:null,contextScheduleVersion:p.contextScheduleVersion===1?1:null,contextOperationsVersion:p.contextOperationsVersion===1?1:null,creditsStopVersion:p.creditsStopVersion===1?1:null,nativePid:Number.isSafeInteger(p.nativePid)&&p.nativePid>0?p.nativePid:null,accountSwitchVersion:p.accountSwitchVersion===1?1:null,compensationVersion:[1,2,3].includes(p.compensationVersion)?p.compensationVersion:null,taskQueueVersion:p.taskQueueVersion==null?null:p.taskQueueVersion===4?4:0,version:typeof p.version==='string'?p.version:null,runtimeFixId:typeof p.runtimeFixId==='string'?p.runtimeFixId:null,contextCeiling:p.contextCeiling===CONTEXT_CEILING_VERSION?CONTEXT_CEILING_VERSION:null,contextCatalogRevision:p.contextCatalogRevision===2?2:null,newChatDefaultsVersion:[1,2].includes(p.newChatDefaultsVersion)?p.newChatDefaultsVersion:null};bridges.set(peer,entry);if(first)ensureMenuBarEntry();peer.socket.on('close',()=>{bridges.delete(peer);rebuildOwners();for(const id of entry.ids){if(!owners.has(id)&&store.data.threads[id])Object.assign(store.data.threads[id],{freshUsage:false,usageFresh:false,phase:'disconnected',message:'连接已断开；显示的是上次观测值。'});for(const o of operations.pending(id))if(o.kind==='compact')operations.transition(o.id,id,{state:o.state==='waiting_for_idle'?'cancelled':'outcome_unknown',reason:'connection_closed'});taskQueues.cancelSchedules(id,'connection_closed');}store.save();});return {ok:true};}
+    if(op==='registerBridge'){const first=bridges.size===0;const entry={ids:new Set(),resumeInterrupted:p.resumeInterrupted===true,modelListVersion:p.modelListVersion===1?1:null,pid:p.pid,reasoningBudgetVersion:p.reasoningBudgetVersion===1?1:null,contextScheduleVersion:p.contextScheduleVersion===1?1:null,contextOperationsVersion:p.contextOperationsVersion===1?1:null,creditsStopVersion:p.creditsStopVersion===1?1:null,nativePid:Number.isSafeInteger(p.nativePid)&&p.nativePid>0?p.nativePid:null,accountSwitchVersion:p.accountSwitchVersion===1?1:null,compensationVersion:[1,2,3].includes(p.compensationVersion)?p.compensationVersion:null,taskQueueVersion:p.taskQueueVersion==null?null:p.taskQueueVersion===4?4:0,version:typeof p.version==='string'?p.version:null,runtimeFixId:typeof p.runtimeFixId==='string'?p.runtimeFixId:null,contextCeiling:p.contextCeiling===CONTEXT_CEILING_VERSION?CONTEXT_CEILING_VERSION:null,contextCatalogRevision:p.contextCatalogRevision===2?2:null,newChatDefaultsVersion:[1,2].includes(p.newChatDefaultsVersion)?p.newChatDefaultsVersion:null};bridges.set(peer,entry);if(first)ensureMenuBarEntry();peer.socket.on('close',()=>{bridges.delete(peer);rebuildOwners();for(const id of entry.ids){if(!owners.has(id)&&store.data.threads[id])Object.assign(store.data.threads[id],{freshUsage:false,usageFresh:false,phase:'disconnected',message:'连接已断开；显示的是上次观测值。'});for(const o of operations.pending(id))if(o.kind==='compact')operations.transition(o.id,id,{state:o.state==='waiting_for_idle'?'cancelled':'outcome_unknown',reason:'connection_closed'});taskQueues.cancelSchedules(id,'connection_closed');}store.save();});return {ok:true};}
     if(op==='updateContextOperation'){
       if(!bridges.get(peer)?.ids.has(p.id))throw contextError('AUTH_FAILED','This runtime does not own the chat.');
       const operation=operations.get(p.operationId,p.id);if(operation.kind!=='compact'||operation.state!=='executing')return {ignored:true};
       if(!['completed','failed','outcome_unknown'].includes(p.state))throw contextError('INVALID_ARGUMENT','Invalid completion state.');
       return operations.transition(operation.id,p.id,{state:p.state,reason:typeof p.reason==='string'?p.reason.slice(0,500):null});
     }
-    if(op==='observeQuota'){if(!bridges.has(peer))throw Error('未注册运行时连接');if(!accountTransition&&!queueAccountAuto?.state().busy){if(p.invalidated===true){passiveQuota.invalidate();quota.invalidate({keepDisplay:true});}else if(passiveQuota.observe(p)){bridges.get(peer).quotaObservedAt=p.observedAt;await quota.sync();}}return {ok:true};}
+    if(op==='observeQuota'){if(!bridges.has(peer))throw Error('未注册运行时连接');if(!accountTransition&&!queueAccountAuto?.state().busy){reserveLogin.bind(accountSwitcher.quotaProfiles().current);if(p.invalidated===true){bridges.get(peer).quotaIdentity=null;reserveLogin.invalidate();quota.invalidate({keepDisplay:true});}else if(reserveLogin.observe(p)){bridges.get(peer).quotaObservedAt=p.observedAt;bridges.get(peer).quotaIdentity=p.account.email||p.account.id;await quota.sync();}}return {ok:true};}
     if(op==='localUsage'){if(!bridges.get(peer)?.ids.has(p.id))throw Error('此连接尚未加载聊天');return contextStatistics.observation(p.id);}
     if(op==='updateThread') {
       const b=bridges.get(peer);if(!b)throw new Error('未注册运行时连接');
@@ -394,6 +461,7 @@ export async function startDaemon() {
       store.refreshMetadata(false,[p.id]);const inherited=store.inheritDiscoveredForks();
       if(!Object.hasOwn(store.data.policies,p.id)&&p.newChatPolicy&&b.newChatDefaultsVersion!=null&&!p.ephemeral&&p.canAcceptDirectInput!==false&&!store.data.threads[p.id].forkedFromId){store.data.policies[p.id]={...persistedNewChatPolicy(p.newChatPolicy,runtimeModel(p.id,clean.model,b.contextCeiling===CONTEXT_CEILING_VERSION)),updatedAt:Date.now()};}
       const thread=store.data.threads[p.id];
+      interrupted.observe(clean);
       const budgetModel=runtimeModel(p.id,clean.model,b.contextCeiling===CONTEXT_CEILING_VERSION,{exact:true});
       if(!p.ephemeral&&p.canAcceptDirectInput!==false&&!thread.forkedFromId&&b.newChatDefaultsVersion!=null&&p.newChatBudgetPending&&thread.newChatBudgetPending==null)thread.newChatBudgetPending=p.newChatBudgetPending;
       if(thread.newChatBudgetPending&&Number.isSafeInteger(thread.lastUsage?.totalTokens)&&bridgeReady(b)&&newChatDefaultLimits(budgetModel)&&!store.data.policies[p.id]){
@@ -448,6 +516,7 @@ export async function startDaemon() {
       return candidates[0].call('compact',{id:p.id},30000);
     }
     if(op==='hook') {
+      if(readJSON(path.join(root,'ui-settings.json'),{})?.showSpeedSummary===false)return {};
       const found=Object.values(store.data.threads).find(t=>t.id===p.sessionId&&(!p.turnId||t.turnId===p.turnId));
       const t=found?publicThread(found.id):null;
       if(!t)return {};
@@ -501,13 +570,19 @@ export async function startDaemon() {
       }
       else if(codexRestore.active&&['account-switch','install-update','task-queue','quota-activation'].includes(operation)&&params.action!=='status')throw Error('请先完成或取消 Codex 恢复');
       else if(codexModelRefresh&&['account-switch','codex-backups','task-queue','quota-activation','shutdown'].includes(operation)&&!['list','status'].includes(params.action))throw Error('正在刷新 Codex 模型列表');
-      else if(operation==='account-switch'){if(queueAccountAuto.state().busy&&params.action!=='status')throw Error('自动切换正在进行，请稍后重试');if(params.action==='preflight')answer={blockers:switchBlockers()};else{const result=await accountSwitcher.command(params);if(params.action==='switch'){passiveQuota.invalidate();quota.invalidate();queueAccountAuto.retarget(params.id);}answer=accountQuotaViews(result,observedAccountQuota(quota.state())).login;}}
+      else if(operation==='account-switch'){if(queueAccountAuto.state().busy&&params.action!=='status')throw Error('自动切换正在进行，请稍后重试');if(params.action==='preflight')answer={blockers:switchBlockers()};else{const result=await accountSwitcher.command(params);if(params.action==='switch'){await quota.sync();queueAccountAuto.retarget(params.id);}answer=accountQuotaViews(result,observedAccountQuota(quota.state())).login;}}
       else if((accountTransition||queueAccountAuto.state().busy)&&['cloud-sync','quota-activation','task-queue','quota-refresh','quota-credit-baseline'].includes(operation)&&!(operation==='task-queue'&&(params.enabled===false&&['monitoring','continuation','enable','account-switch'].includes(params.action)||['stop','disable-all'].includes(params.action))))throw Error('账号切换正在进行，请稍后重试');
       else if(operation==='codex-backups'){if(accountTransition||queueAccountAuto.state().busy)throw Error('请等待账号切换完成');if(powerProtection.busy&&params.action!=='list')throw Error('正在备份，请稍后重试');if(params.action==='capture'){if(codexRestore.active)throw Error('请先完成或取消恢复');const result=await powerProtection.tick();if(result?.errors?.length)throw Error(result.errors[0].error||'备份失败');answer=codexRestore.list();}else answer=await codexRestore.command(params);}
       else if(operation==='cloud-sync')answer=await cloudSync.command(params);
       else if(operation==='task-queue'){if(params.action==='account-switch'){queueAccountAuto.configure(params.enabled);}else{if(params.action==='enable'&&params.enabled&&typeof params.id==='string'&&Object.hasOwn(store.data.threads,params.id)&&!(owners.get(params.id)||[]).length&&queueSupported(params.id))await queueCall(params.id,'queue-prepare',{});taskQueues.command(params);}answer=taskQueueState();}
+      else if(operation==='quota-activation'&&params.action==='interrupted'){
+        if(!Array.isArray(params.items)||!params.items.length||typeof params.dismiss!=='boolean')throw Error('请选择中断的聊天');
+        void interrupted.command(params).catch(()=>{});
+        answer=reserveState(Object.keys(store.data.threads));
+      }
+      else if(operation==='quota-activation'&&params.action==='reserve'){reserve.command(params,Object.keys(store.data.threads));enforceReserve();answer=reserveState(Object.keys(store.data.threads));}
       else if(operation==='quota-activation'){answer=quotaActivation.command(params);void quotaActivation.tick().catch(()=>{});}
-      else if(operation==='quota-refresh'){await quota.refresh(true);answer=accountQuotaState();}
+      else if(operation==='quota-refresh'){await quota.refresh(true);answer=accountQuotaState(true);}
       else if(operation==='quota-credit-baseline')answer=quota.resetCredits(params.id,params.legacy??null);
       else if(operation==='quota-analytics'){
         if(params.days!=null&&![28,56,84].includes(params.days))throw Error('Invalid quota history range');
@@ -518,11 +593,16 @@ export async function startDaemon() {
         const timeZone=Intl.DateTimeFormat().resolvedOptions().timeZone;
         if(params.costPeriod!=null&&!COST_PERIODS.includes(params.costPeriod))throw Error('Invalid cost period');
         if((params.costStart!=null||params.costEnd!=null)&&!validCostRange(params.costPeriod,params.costStart,params.costEnd,timeZone))throw Error('Invalid cost time range');
-        if(params.outlookSmoothing!=null&&![0,3,5,9].includes(params.outlookSmoothing))throw Error('Invalid smoothing window');
+        for(const [key,max] of [['fiveStep',10],['weekStep',5]]){
+          const n=params[key];
+          if(n!=null&&(!Number.isInteger(n)||n<1||n>max))throw Error('Invalid quota step');
+        }
+        if(params.balanceSmoothing!=null&&![0,3,5,9,7].includes(params.balanceSmoothing))throw Error('Invalid smoothing window');
+        if(params.outlookSmoothing!=null&&![0,3,5,9,7].includes(params.outlookSmoothing))throw Error('Invalid smoothing window');
         if(params.outlookOverlayCount!=null&&(!Number.isSafeInteger(params.outlookOverlayCount)||params.outlookOverlayCount<1||params.outlookOverlayCount>12))throw Error('Invalid overlay cycle count');
         if(params.outlookStart!=null||params.outlookEnd!=null){if(!Number.isSafeInteger(params.outlookStart)||!Number.isSafeInteger(params.outlookEnd)||params.outlookStart<0||params.outlookEnd<=params.outlookStart||params.outlookEnd-params.outlookStart>366*86400000)throw Error('Invalid outlook time range');}
         if(root===defaultRoot())await quota.refresh(params.refresh===true).catch(()=>{});
-        answer=await quotaAnalytics.report({days:params.days??28,scope:params.scope,pool:params.pool,model:params.model,outlookOverlayCount:params.outlookOverlayCount,outlookSmoothing:params.outlookSmoothing,outlookStart:params.outlookStart,outlookEnd:params.outlookEnd,costDate:params.costDate,costStart:params.costStart,costEnd:params.costEnd,costPeriod:params.costPeriod,refresh:params.refresh===true,timeZone});
+        answer=await quotaAnalytics.report({days:params.days??28,scope:params.scope,pool:params.pool,model:params.model,outlookOverlayCount:params.outlookOverlayCount,outlookSmoothing:params.outlookSmoothing,fiveStep:params.fiveStep,weekStep:params.weekStep,balanceSmoothing:params.balanceSmoothing,outlookStart:params.outlookStart,outlookEnd:params.outlookEnd,costDate:params.costDate,costStart:params.costStart,costEnd:params.costEnd,costPeriod:params.costPeriod,refresh:params.refresh===true,timeZone});
       }
       else if(operation==='shutdown'){if(Object.values(store.data.threads).some(t=>t.phase==='reloading'))throw Error('A budget transaction is still active');answer={ok:true};setTimeout(shutdown,100).unref();}
       else if(operation==='check-update')answer=await updater.check(true);
@@ -585,7 +665,7 @@ export async function startDaemon() {
     checkMissingPrices();
     modelPriceTimer=setInterval(checkMissingPrices,60000);modelPriceTimer.unref();
   }
-  web.once('close',()=>{clearInterval(modelPriceTimer);contextReminders.flushLog();clearInterval(creditsTimer);queueAccountAuto.close();clearInterval(accountAutoTimer);accountSwitcher.close();clearInterval(activationTimer);quotaActivation.close();cloudSync.close();clearTimeout(analyticsTimer);quotaAnalytics.close();taskQueues.close();});
+  web.once('close',()=>{clearInterval(modelPriceTimer);contextReminders.flushLog();clearInterval(creditsTimer);clearInterval(reserveTimer);queueAccountAuto.close();clearInterval(accountAutoTimer);accountSwitcher.close();clearInterval(activationTimer);quotaActivation.close();cloudSync.close();clearTimeout(analyticsTimer);quotaAnalytics.close();taskQueues.close();});
   const shutdown=()=>{responseSpeeds.close();contextStatistics.close();contextReminders.flushLog();try{store.flush();}catch{}for(const p of bridges.keys())p.socket.destroy();ipcServer.close();web.close();try{prepareEndpoint(socketPath);}catch{}try{fs.unlinkSync(path.join(root,'connection.json'));}catch{};process.exit(0);};
   process.once('SIGTERM',shutdown);process.once('SIGINT',shutdown);
   return {ipcServer,web,store};

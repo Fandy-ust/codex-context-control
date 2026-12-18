@@ -32,12 +32,36 @@ export function lowerBound(values, time) {
   return left;
 }
 export function usageBetween(requests, start, end) {
-  const values = requests.slice(lowerBound(requests, start), lowerBound(requests, end));
-  const valid = values.filter(p => tokens(p.input) != null && tokens(p.output) != null);
-  const models = [...new Set(valid.map(p => p.model || '未识别模型'))];
-  const input = sum(valid.map(p => p.input)), output = sum(valid.map(p => p.output));
-  const cacheKnown = valid.every(p => tokens(p.cached) != null && p.cached <= p.input);
-  const cached = cacheKnown ? sum(valid.map(p => p.cached)) : null;
+  const from = lowerBound(requests, start), to = lowerBound(requests, end);
+  let input = 0, output = 0, cached = 0, model, valid = 0;
+  for (let i = from; i < to; i++) {
+    const p = requests[i];
+    if (tokens(p.input) == null || tokens(p.output) == null) continue;
+    const name = p.model || '未识别模型';
+    model = !valid || model === name ? name : '多模型';
+    valid++;
+    input += p.input;
+    output += p.output;
+    if (cached != null) cached = tokens(p.cached) != null && p.cached <= p.input ? cached + p.cached : null;
+  }
   return {tokens: input + output, input, output, cached, cacheRate: input > 0 && cached != null ? cached / input : null,
-    requests: valid.length, unknownRequests: values.length - valid.length, model: models.length === 1 ? models[0] : models.length ? '多模型' : '未识别模型'};
+    requests: valid, unknownRequests: Math.max(0, to - from) - valid, model: model || '未识别模型'};
+}
+
+// Both desktop clients request the system zone. Local Date getters follow
+// its actual offset at each instant, including DST and half-hour changes.
+export function localHourReader(timeZone) {
+  if (timeZone === new Intl.DateTimeFormat().resolvedOptions().timeZone) {
+    const date = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return at => {
+      date.setTime(at);
+      return {date: [date.getFullYear(), pad(date.getMonth()+1), pad(date.getDate())].join('-'), hour: date.getHours()};
+    };
+  }
+  const format = new Intl.DateTimeFormat('en-CA', {timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'});
+  return at => {
+    const fields = Object.fromEntries(format.formatToParts(at).map(p => [p.type,p.value]));
+    return {date:[fields.year,fields.month,fields.day].join('-'), hour:Number(fields.hour)};
+  };
 }

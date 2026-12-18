@@ -95,14 +95,35 @@ struct AccountQuotaSection:View {
     }
     private func content(now:Date)->some View {
         VStack(alignment:.leading,spacing:8){
-            HStack(spacing:6){Image(systemName:"bolt.fill");Text(L("账户额度")).fontWeight(.medium);Spacer();if model.quotaRefreshing{ProgressView().controlSize(.mini)};Button{Task{await model.refreshQuota()}} label:{Image(systemName:"arrow.clockwise")}.buttonStyle(.plain).disabled(model.quotaRefreshing).help(L("刷新额度"))}.font(.system(size:12)).foregroundStyle(.secondary)
+            HStack(spacing:6){Image(systemName:"bolt.fill");Text(L("账户额度")).fontWeight(.medium);Spacer();if !showsLocalAccount {Text(quotaSyncLabel(quota,available:model.serviceAvailable)).font(.caption2).lineLimit(1).minimumScaleFactor(0.8)};if model.quotaRefreshing{ProgressView().controlSize(.mini)};Button{Task{await model.refreshQuota()}} label:{Image(systemName:"arrow.clockwise")}.buttonStyle(.plain).disabled(model.quotaRefreshing).help(L("刷新额度"))}.font(.system(size:12)).foregroundStyle(.secondary)
             if showsLocalAccount,let account=model.quota?.localAccounts?.first(where:{$0.current}) {QuotaAccountIdentity(account:account)}
-            Text(quotaSyncLabel(quota,available:model.serviceAvailable)).font(.caption2).foregroundStyle(.secondary)
+            if showsLocalAccount {Text(quotaSyncLabel(quota,available:model.serviceAvailable)).font(.caption2).foregroundStyle(.secondary)}
             if (quota?.displayBuckets.count ?? 0)>1 {
                 Picker(L("额度类型"),selection:$model.selectedQuotaID){ForEach(quota?.displayBuckets ?? []){bucket in Text(bucket.name).tag(bucket.id)}}.labelsHidden()
             }
             if windows.isEmpty && selectedQuota?.creditBalance == nil && selectedQuota?.hasCredits != true && selectedQuota?.unlimitedCredits != true {
                 Text(L(model.quotaRefreshing || quota?.loading == true ? "正在读取额度…":"额度暂不可用")).font(.system(size:12)).foregroundStyle(.secondary)
+            } else if !showsLocalAccount {
+                HStack(spacing:14){
+                    ForEach(Array(windows.enumerated()),id:\.offset){_,window in
+                        VStack(alignment:.leading,spacing:4){
+                            HStack {
+                                Text(quotaPeriod(window)).foregroundStyle(.secondary)
+                                Spacer()
+                                Text(String(Int(window.remainingPercent.rounded()))+"%").monospacedDigit().bold()
+                            }
+                            ProgressView(value:min(100,max(0,window.remainingPercent)),total:100)
+                                .progressViewStyle(.linear).tint(window.remainingPercent<5 ? Color.red:window.remainingPercent<20 ? Color.orange:PanelStyle.blue)
+                            if let reset=window.resetsAt {
+                                HStack(spacing:4){
+                                    Text(Date(timeIntervalSince1970:Double(reset)),format:.dateTime.month(.twoDigits).day().hour().minute())
+                                    Spacer(minLength:0)
+                                    Text(quotaCountdown(reset,now:now))
+                                }.font(.caption2).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                            }
+                        }.frame(maxWidth:.infinity)
+                    }
+                }.font(.system(size:11))
             } else {
                 ForEach(Array(windows.enumerated()),id:\.offset){_,window in
                     HStack(alignment:.firstTextBaseline,spacing:8){
@@ -116,7 +137,7 @@ struct AccountQuotaSection:View {
             }
             if selectedQuota?.unlimitedCredits == true{Text(L("额外额度不限量")).font(.system(size:11)).foregroundStyle(.secondary)}
             else if selectedQuota?.hasCredits == true && selectedQuota?.creditBalance == nil{Text(L("额外额度可用")).font(.system(size:11)).foregroundStyle(.secondary)}
-            if let credit=quotaCreditLabel(selectedQuota?.creditBalance){Text(credit).font(.system(size:11)).monospacedDigit().foregroundStyle(.secondary)}
+            if let credit=quotaCreditLabel(selectedQuota?.creditBalance), showsLocalAccount || Double(selectedQuota?.creditBalance ?? "") != 0 {Text(credit).font(.system(size:11)).monospacedDigit().foregroundStyle(.secondary)}
         }.padding(10).frame(maxWidth:.infinity,alignment:.leading).background(.primary.opacity(0.035),in:RoundedRectangle(cornerRadius:9)).padding(.horizontal,4)
     }
 }

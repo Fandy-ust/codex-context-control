@@ -214,3 +214,26 @@ test('switching accounts retains local histories and time-based attribution thro
   assert.equal(f.ledger.scopeAt(now-7000),scope);assert.notEqual(f.ledger.scopeAt(now-1000),scope);
   const saved=JSON.stringify(f.service.state());assert.equal(saved.includes('same-account'),false);
 });
+
+test('encrypted directory merges independent quota reserve fields and cycle pauses across devices',async t=>{
+ const {createQuotaReserve}=await import('../src/quota-reserve.mjs');
+ const remote=cloud(),reset=Math.floor(now/1000)+300;
+ function device(){
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'reserve-sync-'));
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+  const reserve=createQuotaReserve({home,now:()=>now,read:()=>({account:{email:'reserve@example.org'},rateLimits:{primary:{usedPercent:98,windowDurationMins:300,resetsAt:reset}}})});
+  return {...fixture(t,remote,{reserve}),reserve};
+ }
+ const a=device(),b=device();
+ await a.configure({deviceName:'A'});await b.configure({deviceName:'B'});
+ a.reserve.command({key:'five',value:9});a.reserve.command({key:'pause-five',value:true,reset});
+ b.reserve.command({key:'week',value:22});
+ await a.service.sync();await b.service.sync();await a.service.sync();
+ assert.deepEqual(a.reserve.state(),b.reserve.state());
+ assert.equal(b.reserve.state().five,9);assert.equal(a.reserve.state().week,22);
+ assert.equal(b.reserve.state().periods[0].paused,true);
+ b.reserve.command({key:'pause-five',value:false,reset});
+ await b.service.sync();await a.service.sync();
+ assert.equal(a.reserve.state().blocked,true);
+ assert.doesNotMatch(JSON.stringify([...remote.files.values()]),/quotaReserve|reserve@example/);
+});

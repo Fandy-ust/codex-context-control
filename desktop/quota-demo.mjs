@@ -26,7 +26,7 @@ export function demoQuotaAnalytics(options = {}) {
   const addCycle=(age,key)=>{
     for(let i=0;i<=18;i++){
       const at=now-age-(18-i)*5*60000;
-      fixture.snapshots.push({scope:currentScope,bucket:'codex',at,credits:175-i*.5,weeklyUsed:10+i*.1,weeklyReset:Math.floor((now+2*DAY-Math.floor(age/WEEK)*WEEK)/1000),fiveUsed:24+i*2,fiveReset:Math.floor((now+2*HOUR-age)/1000)});
+      fixture.snapshots.push({scope:currentScope,bucket:'codex',at,credits:175-i*.5,weeklyUsed:10+i*.1,weeklyReset:Math.floor((now+2*DAY-Math.floor(age/WEEK)*WEEK)/1000),fiveUsed:24+i*2+(key.startsWith("five-")?Math.round([0,13,-8,21,-16,7,-4,2][Number(key.slice(5))]*(0.4+i/30)):0),fiveReset:Math.floor((now+2*HOUR-age)/1000)});
       if(i)fixture.requests.push({id:`live-${key}-${i}`,at:at-1000,thread:'demo-live',name:'周期对比',project:'Context Manager',model:'Sol',input:100000,output:1000,cached:70000,usd:.08+i*.002});
     }
   };

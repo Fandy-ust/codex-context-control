@@ -119,12 +119,13 @@ struct CreditBaseline:Decodable,Equatable {let last:Double;let baseline:Double}
 struct QuotaAccount:Decodable,Equatable,Identifiable {var id:String{scope};let scope:String;let label:String?;let current:Bool;let showQuota:Bool?;let loginId:String?;let awaitingQuota:Bool?;let remote:Bool?;let sourceName:String?;let buckets:[QuotaBucket];let updatedAt:Int?;let creditBaselines:[String:CreditBaseline?]?}
 struct LocalQuotaAccount:Decodable,Equatable,Identifiable {let id:String;let label:String;let plan:String?;let subscriptionExpiresAt:Int?;let current:Bool;let buckets:[QuotaBucket];let updatedAt:Int?}
 struct QuotaDisplayFallback:Decodable,Equatable {let buckets:[QuotaBucket];let creditBaselines:[String:CreditBaseline?];let updatedAt:Int?}
-struct QuotaState:Decodable,Equatable {let accounts:[QuotaAccount]?;let localAccounts:[LocalQuotaAccount]?;let localQuotaMatchesCurrent:Bool?;let accountSwitchBusy:Bool?;let resetNotification:QuotaResetEvent?;let creditBaselines:[String:CreditBaseline?]?;let buckets:[QuotaBucket];let updatedAt:Int?;let loading:Bool;let stale:Bool;let displayStale:Bool?;let error:String?;let displayFallback:QuotaDisplayFallback?;var presentationStale:Bool {displayStale ?? stale};var displayBuckets:[QuotaBucket]{buckets.isEmpty ? displayFallback?.buckets ?? [] : buckets}}
+struct QuotaSidebarSnapshot:Decodable,Equatable {let accounts:[QuotaAccount]}
+struct QuotaState:Decodable,Equatable {let sidebarView:QuotaSidebarSnapshot?;let accounts:[QuotaAccount]?;let localAccounts:[LocalQuotaAccount]?;let localQuotaMatchesCurrent:Bool?;let accountSwitchBusy:Bool?;let resetNotification:QuotaResetEvent?;let creditBaselines:[String:CreditBaseline?]?;let buckets:[QuotaBucket];let updatedAt:Int?;let loading:Bool;let stale:Bool;let displayStale:Bool?;let error:String?;let displayFallback:QuotaDisplayFallback?;var presentationStale:Bool {displayStale ?? stale};var displayBuckets:[QuotaBucket]{buckets.isEmpty ? displayFallback?.buckets ?? [] : buckets}}
 struct ControlCapabilities:Decodable {let visibleBudget:Bool?;let quotaAnalytics:Bool?;let creditBaseline:Bool?}
 struct SidebarProject:Decodable,Equatable,Identifiable {let id:String;let name:String;let roots:[String];let threadIds:[String]}
 struct ChatSidebar:Decodable,Equatable {let projects:[SidebarProject];let standaloneThreadIds:[String]}
 struct ChatCatalog:Decodable {let revision:String;let threads:[Chat];let sidebar:ChatSidebar}
-struct RuntimeState: Decodable {let costPricingMode:String?;let chatCatalog:ChatCatalog?;let quotaActivation:QuotaActivationState?;let taskQueues:TaskQueuesState?;let queueModels:[QueueModel]?;let apiVersion:Int?;let capabilities:ControlCapabilities?;let quota:QuotaState?;let update:UpdateState?;let version:String;let bridgeCount:Int;let threads:[Chat];let sidebar:ChatSidebar?;let runtimeFix:RuntimeFixState?;let contextCeilingPending:Bool?;let newChatDefaults:NewChatDefaultsState?;let newChatDefaultsPending:Bool?;let contextExtension:ContextExtensionState?;let contextReminders:ContextRemindersState?;let compactionCompensation:CompensationState?;let newChatDefaultsLimits:NewChatDefaultsLimits?}
+struct RuntimeState: Decodable {let quotaReserve:QuotaReserveState?;let costPricingMode:String?;let chatCatalog:ChatCatalog?;let quotaActivation:QuotaActivationState?;let taskQueues:TaskQueuesState?;let queueModels:[QueueModel]?;let apiVersion:Int?;let capabilities:ControlCapabilities?;let quota:QuotaState?;let update:UpdateState?;let version:String;let bridgeCount:Int;let threads:[Chat];let sidebar:ChatSidebar?;let runtimeFix:RuntimeFixState?;let contextCeilingPending:Bool?;let newChatDefaults:NewChatDefaultsState?;let newChatDefaultsPending:Bool?;let contextExtension:ContextExtensionState?;let contextReminders:ContextRemindersState?;let compactionCompensation:CompensationState?;let newChatDefaultsLimits:NewChatDefaultsLimits?}
 struct Connection: Decodable {let port:Int;let token:String}
 struct DesktopSettings: Decodable {let desktopExecutable:String}
 struct ServiceSettings: Decodable {let node:String}
@@ -200,6 +201,32 @@ struct ServiceSettings: Decodable {let node:String}
     private var modelCheckRunning=false
     let quotaResetNotifier=QuotaResetNotifier()
     let creditsNotifier=QuotaResetNotifier(key:"credits-notification-delivered")
+    @Published var quotaReserve:QuotaReserveState?
+    @Published var reserveError:String?
+    private var reserveSave:Task<Void,Never>?
+    func continueChats(_ rows:[InterruptedChat],dismiss:Bool=false){
+        let login=quotaReserve?.login ?? ""
+        let items=rows.map{["id":$0.id,"turnId":$0.turnId]}
+        Task {
+            do {
+                let data=try await api(ControlAPI.quotaActivation,body:["action":"interrupted","items":items,"login":login,"dismiss":dismiss])
+                quotaReserve=try JSONDecoder().decode(QuotaReserveState.self,from:data)
+                reserveError=nil
+            } catch {reserveError=error.localizedDescription}
+        }
+    }
+    func setReserve(_ key:String,_ value:Any,reset:Int=0,threadId:String=""){
+        let login=quotaReserve?.login ?? ""
+        let previous=reserveSave
+        reserveSave=Task {
+            await previous?.value
+            do {
+                let data=try await api(ControlAPI.quotaActivation,body:["action":"reserve","key":key,"value":value,"reset":reset,"login":login,"threadId":threadId])
+                quotaReserve=try JSONDecoder().decode(QuotaReserveState.self,from:data)
+                reserveError=nil
+            } catch {reserveError=error.localizedDescription}
+        }
+    }
     @Published var quotaActivation:QuotaActivationState?
     @Published var taskQueues:TaskQueuesState?
     @Published var queueDetailID:String?
@@ -284,6 +311,7 @@ struct ServiceSettings: Decodable {let node:String}
             if quota != state.quota{acceptQuota(state.quota)}
             let desktopUpdate=state.update?.forDesktop(appVersion)
             if updateState != desktopUpdate{updateState=desktopUpdate;if updateState?.phase=="installed"{notice=L("更新已安装，请重开 Codex")}else if updateState?.phase=="error",let error=updateState?.error{notice=L("更新失败：{0}",error)}}
+            if quotaReserve != state.quotaReserve {quotaReserve=state.quotaReserve}
             if quotaActivation != state.quotaActivation{quotaActivation=state.quotaActivation}
             quotaResetNotifier.observe(state.quota?.resetNotification,enabled:state.quotaActivation?.config.notificationsEnabled != false,stale:state.quota?.stale != false)
             creditsNotifier.observe(state.quotaActivation?.creditsProtection?.event,enabled:state.quotaActivation?.config.creditsNotificationsEnabled != false,stale:state.quota?.stale != false)
@@ -910,8 +938,14 @@ struct ContentView: View {
                         if !model.notice.isEmpty{Text(L(model.notice)).font(.caption).textSelection(.enabled).foregroundStyle(.secondary)}
                         let canManageContext = model.contextReminders?.enabled==true && chat.ephemeral != true && chat.canAcceptDirectInput != false
                         let trust = canManageContext && model.contextReminders?.manages(chat.id)==true ? model.contextReminders?.trust : nil
-                        if chat.compensation?.enabled==true || canManageContext {
+                        let canSkip = model.quotaReserve != nil && chat.ephemeral != true && chat.canAcceptDirectInput != false
+                        if chat.compensation?.enabled==true || canManageContext || canSkip {
                             HStack {
+                                if canSkip {
+                                    Toggle(L("本聊天跳过 Chat 额度限制"),isOn:Binding(get:{model.quotaReserve?.skippedChats?.contains(chat.id)==true},set:{model.setReserve("skip-chat",$0,threadId:chat.id)}))
+                                        .toggleStyle(.switch).controlSize(.small).disabled(model.quotaReserve?.login==nil || !model.serviceAvailable)
+                                        .help(L("仅对当前账号的这条聊天生效，直到手动关闭"))
+                                }
                                 if let compensation=chat.compensation,compensation.enabled,let message=compensation.message{Text(L(message)).font(.caption).foregroundStyle(["limited","unavailable"].contains(compensation.status) ? Color.orange:Color.secondary).fixedSize(horizontal:false,vertical:true)}
                                 Spacer()
                                 if canManageContext {
@@ -955,6 +989,9 @@ struct ContentView: View {
         .background(PanelStyle.background)
         .preferredColorScheme(.dark).tint(PanelStyle.blue).environment(\.locale,Localization.locale)
         .onChange(of:model.selectedID){_,_ in model.showQuotaAnalytics=false;model.fill();Task{await model.refresh()}}
+        .overlay(alignment:.bottomTrailing){
+            if model.quotaReserve != nil && !model.showQuotaAnalytics {ReserveToolbox(model:model).padding(20)}
+        }
         .sheet(item:$contextLogChat){chat in ContextManagementLogView(model:model,chat:chat)}
         .sheet(isPresented:$showControlPanel){MainControlPanelView(model:model,initialTab:controlTab,close:{showControlPanel=false})}
 

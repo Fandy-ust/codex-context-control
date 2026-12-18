@@ -64,6 +64,7 @@ struct MainControlPanelView:View {
         else if tab=="quota" {
                     VStack(alignment:.leading,spacing:18){
                         AccountQuotaSection(model:model,showsLocalAccount:true)
+                        ReservePanel(model:model,settings:true)
                         Picker(L("费用估算"),selection:Binding(get:{model.costPricingMode},set:{mode in
                             Task{await savePricingMode(mode)}
                         })) {
@@ -109,7 +110,7 @@ struct MainControlPanelView:View {
             Picker(L("语言"),selection:Binding(get:{model.languageSelection},set:{model.setLanguage($0)})){Text(L("自动（按时区）")).tag(LanguageChoice.auto);Text("中文").tag(LanguageChoice.zh);Text("English").tag(LanguageChoice.en)}.pickerStyle(.menu).accessibilityIdentifier("language-picker")
             Divider()
             VStack(alignment:.leading,spacing:6){
-                Toggle(L("显示 Codex Speed 每轮统计"),isOn:Binding(get:{model.showSpeedSummary},set:{model.setSpeedSummary($0)})).toggleStyle(.switch).accessibilityIdentifier("speed-summary")
+                Toggle(L("每轮结束后显示 Codex Speed 和上下文统计"),isOn:Binding(get:{model.showSpeedSummary},set:{model.setSpeedSummary($0)})).toggleStyle(.switch).accessibilityIdentifier("speed-summary")
                 Text(L("关闭后仍记录速度和用量。从下一轮结束时生效。")).font(.caption).foregroundStyle(.secondary)
             }
             Divider()

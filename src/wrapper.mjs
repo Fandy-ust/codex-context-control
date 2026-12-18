@@ -1,3 +1,4 @@
+import {turnReserve} from './quota-reserve.mjs';
 import {spawn} from 'node:child_process';
 import {watchRuntimeLifecycle} from './runtime-lifecycle.mjs';
 import {readFileSync} from 'node:fs';
@@ -51,7 +52,7 @@ if(!enhanced){
   const budgetRequest=(op,params)=>request(op,params,1200);
   bridge=new Bridge(child,process.stdin,process.stdout,async thread=>peer?peer.call('updateThread',thread,1200):{},async(id,model)=>{
     return budgetRequest('forkBudget',{id,model,contextCeiling:!!ceiling?.version});
-  },{saveRejectedInput:(id,input)=>{const saved=saveRejectedInput(root,id,input);return saved?L(saved.partial?'未发送的文字和可恢复附件已保存在本机：{0}':'未发送的输入已保存在本机：{0}',saved.file):'';},onContextOperation:value=>peer?.call('updateContextOperation',value),onContextHookResult:value=>peer?.call('confirmContextHook',value,1000),authorizePressureRecovery:value=>peer?.call('authorizePressureRecovery',value,1000),reportPressureRecovery:value=>peer?.call('reportPressureRecovery',value,1000),reportContextCompaction:value=>peer?.call('reportContextCompaction',value,1000),observeQuota:value=>peer?.call('observeQuota',value),resolveUsage:id=>peer?.call('localUsage',{id},1200),resolveCompensation:createCompensationResolver({automatic:true}),accountingWindowLimit:ceiling?.accountingWindowLimit,contextCeiling:ceiling?.version??null,contextCatalogRevision:ceiling?.version?2:null,nativeBudgetSupport:true,resolveNewChatBudget:process.env.CONTEXT_CONTROL_NEW_CHAT_DEFAULTS==='0'?null:async model=>budgetRequest('newChatBudget',{model,contextCeiling:!!ceiling?.version})});
+  },{reserveBlocked:(snapshot,id)=>turnReserve(root,snapshot,id),saveRejectedInput:(id,input)=>{const saved=saveRejectedInput(root,id,input);return saved?L(saved.partial?'未发送的文字和可恢复附件已保存在本机：{0}':'未发送的输入已保存在本机：{0}',saved.file):'';},onContextOperation:value=>peer?.call('updateContextOperation',value),onContextHookResult:value=>peer?.call('confirmContextHook',value,1000),authorizePressureRecovery:value=>peer?.call('authorizePressureRecovery',value,1000),reportPressureRecovery:value=>peer?.call('reportPressureRecovery',value,1000),reportContextCompaction:value=>peer?.call('reportContextCompaction',value,1000),observeQuota:value=>peer?.call('observeQuota',value),resolveUsage:id=>peer?.call('localUsage',{id},1200),resolveCompensation:createCompensationResolver({automatic:true}),accountingWindowLimit:ceiling?.accountingWindowLimit,contextCeiling:ceiling?.version??null,contextCatalogRevision:ceiling?.version?2:null,nativeBudgetSupport:true,resolveNewChatBudget:process.env.CONTEXT_CONTROL_NEW_CHAT_DEFAULTS==='0'?null:async model=>budgetRequest('newChatBudget',{model,contextCeiling:!!ceiling?.version})});
   async function attach(){
     if(closed)return;
     try{
@@ -62,15 +63,16 @@ if(!enhanced){
         if(op==='context-compact')return bridge.compactTracked(p);
         if(op==='list-picker-models')return bridge.listPickerModels();
         if(op==='queue-start'){try{return await bridge.startAutomatic(p.id,p.task);}catch(error){const task=bridge.records.get(p.id)?.automaticTask;if(task?.executionId===p.task.executionId&&task.status==='running')return task;return {executionId:p.task.executionId,taskId:p.task.taskId,status:'error',error:error.message,errorConfirmed:task?.executionId!==p.task.executionId||task.errorConfirmed===true,errorCode:error.code??task?.errorCode??null};}}
+        if(op==='resume-interrupted')return bridge.continueInterrupted(p);
         if(op==='queue-prepare')return bridge.prepareAutomatic(p.id);
         if(op==='queue-interrupt')return bridge.interruptAutomatic(p.id,p.executionId);
-        if(op==='credits-stop')return bridge.interruptCurrentTurns(p?.expectedTurns);
+        if(op==='credits-stop')return bridge.interruptCurrentTurns(p?.expectedTurns,p?.reserveOnly===true);
         if(op==='account-prepare')return bridge.prepareAccountSwitch();
         if(op==='account-release')return bridge.releaseAccountSwitch();
         throw new Error('不支持的运行时操作');
       });
       if(closed){peer.close();return;}
-      await peer.call('registerBridge',{pid:process.pid,nativePid:child.pid,modelListVersion:desktop?1:null,accountSwitchVersion:1,creditsStopVersion:1,version:bridgeVersion,taskQueueVersion:4,contextOperationsVersion:1,contextScheduleVersion:1,reasoningBudgetVersion:1,compensationVersion:ceiling?.accountingWindowLimit?3:2,runtimeFixId:runtime.runtimeFixId,contextCeiling:ceiling?.version??null,contextCatalogRevision:ceiling?.version?2:null,newChatDefaultsVersion:process.env.CONTEXT_CONTROL_NEW_CHAT_DEFAULTS==='0'?null:2});
+      await peer.call('registerBridge',{pid:process.pid,resumeInterrupted:true,nativePid:child.pid,modelListVersion:desktop?1:null,accountSwitchVersion:1,creditsStopVersion:1,version:bridgeVersion,taskQueueVersion:4,contextOperationsVersion:1,contextScheduleVersion:1,reasoningBudgetVersion:1,compensationVersion:ceiling?.accountingWindowLimit?3:2,runtimeFixId:runtime.runtimeFixId,contextCeiling:ceiling?.version??null,contextCatalogRevision:ceiling?.version?2:null,newChatDefaultsVersion:process.env.CONTEXT_CONTROL_NEW_CHAT_DEFAULTS==='0'?null:2});
       if(closed){peer.close();return;}
       if(bridge.quotaObserver.snapshot)await peer.call('observeQuota',bridge.quotaObserver.snapshot);
       for(const record of bridge.records.values())bridge.notify(record);
