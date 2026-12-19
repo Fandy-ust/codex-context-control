@@ -11,3 +11,17 @@ test('timeline bins preserve all responses and events, weighted rates, gaps and 
   const gaps=timelineData(responses,[],{limit:120});assert.notEqual(gaps.speed[1].series,gaps.speed[2].series);
   const eventsOnly=timelineData([],events);assert.equal(eventsOnly.entries.length,2);assert.equal(eventsOnly.buckets.reduce((n,b)=>n+b.users,0),1);assert.deepEqual(eventsOnly.speed,[]);
 });
+
+import {chartTooltipView} from '../desktop/renderer/apple-view.mjs';
+test('trend tooltip shows unsmoothed USD per response only for fully priced bins',()=>{
+  const render=(...prices)=>{
+    const responses=prices.map((usd,index)=>({id:String(index),index,position:index,costEstimate:{usd}}));
+    const [bucket]=timelineData(responses,[{id:'u',eventType:'user_input',position:-1}],{limit:1,period:10}).buckets;
+    return chartTooltipView({bucket,e:String,t:zh=>zh,k:String,amount:String});
+  };
+  assert.match(render(0.123456),/单次 API ≈ \$0\.1235/);
+  assert.match(render(0,0.2),/平均每次 API ≈ \$0\.1000/);
+  assert.match(render(0.01,null),/平均每次 API ≈ —/);
+  assert.match(render(0.000001),/<\$0\.0001/);
+  assert.doesNotMatch(render(),/chart-api-cost/);
+});

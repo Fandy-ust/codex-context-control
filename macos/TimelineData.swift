@@ -18,7 +18,7 @@ struct TimelineBucket:Identifiable,Sendable {
     var position:Double{Double(startPosition+endPosition)/2}
     let firstResponse:Int?;let lastResponse:Int?;let responses:Int;let measured:Int
     let inputSamples:Int;let cacheSamples:Int;let inputMean:Double?;let cacheMean:Double?;let cacheMinimum:Int?;let speed:Double?
-    let outputTokens:Int;let outputSamples:Int;let finals:Int;let users:Int;let compactions:Int;let zeroCaches:Int
+    let outputTokens:Int;let outputSamples:Int;let costMeanUSD:Double?;let finals:Int;let users:Int;let compactions:Int;let zeroCaches:Int
     let models:[String];let settingsChanges:[TimelineSettingChange];let speedModes:[String]
     var title:String {
         if let firstResponse,let lastResponse{return firstResponse==lastResponse ? L("响应 #{0}", firstResponse):L("响应 #{0}–#{1}", firstResponse, lastResponse)}
@@ -29,7 +29,8 @@ private struct TimelineAccumulator {
     var start:Int;var end:Int
     var firstResponse:Int?;var lastResponse:Int?;var responses=0;var measured=0
     var inputSum=0.0;var inputCount=0;var cacheSum=0.0;var cacheCount=0;var cacheMinimum:Int?
-    var generatedTokens=0.0;var duration=0.0;var output=0;var outputSamples=0
+    var generatedTokens=0.0;var duration=0.0;var output=0;var outputSamples=0;var costSum=0.0;var priced=0
+    var costMeanUSD:Double? {priced>0 && priced==responses ? costSum/Double(responses):nil}
     var finals=0;var users=0;var compactions=0;var zeros=0;var models=Set<String>();var settingsChanges:[TimelineSettingChange]=[];var speedModes:[String]=[]
 }
 private struct TimelineMetric {
@@ -114,13 +115,14 @@ struct TimelineData:Sendable {
             if let previousConfig,previousConfig != config{speed.reset();input.reset();cache.reset()};previousConfig=config
             if let n=r.inputTokens{bins[bucket].inputSum+=Double(n);bins[bucket].inputCount+=1}
             if let n=r.cachedInputTokens{bins[bucket].cacheSum+=Double(n);bins[bucket].cacheCount+=1;bins[bucket].cacheMinimum=min(bins[bucket].cacheMinimum ?? n,n)}
+            if let usd=r.costEstimate?.usd,usd.isFinite{bins[bucket].costSum+=usd;bins[bucket].priced+=1}
             if let n=r.outputTokens{bins[bucket].output+=n;bins[bucket].outputSamples+=1}
             if r.tokensPerSecond != nil,let n=r.outputTokens,let ms=r.durationMs,ms>0{bins[bucket].generatedTokens+=Double(n);bins[bucket].duration+=ms;bins[bucket].measured+=1}
             speed.add(r.tokensPerSecond,source:r.segment,bucket:bucket,period:self.period)
             input.add(r.inputTokens.map(Double.init),source:r.inputSegment,bucket:bucket,period:self.period)
             cache.add(r.cachedInputTokens.map(Double.init),source:r.cacheSegment,bucket:bucket,period:self.period)
         }
-        let result=bins.enumerated().map{index,b in TimelineBucket(id:index,entryRange:b.start..<b.end,startPosition:entries[b.start].position,endPosition:entries[b.end-1].position,firstResponse:b.firstResponse,lastResponse:b.lastResponse,responses:b.responses,measured:b.measured,inputSamples:b.inputCount,cacheSamples:b.cacheCount,inputMean:b.inputCount>0 ? b.inputSum/Double(b.inputCount):nil,cacheMean:b.cacheCount>0 ? b.cacheSum/Double(b.cacheCount):nil,cacheMinimum:b.cacheMinimum,speed:b.duration>0 ? b.generatedTokens/(b.duration/1000):nil,outputTokens:b.output,outputSamples:b.outputSamples,finals:b.finals,users:b.users,compactions:b.compactions,zeroCaches:b.zeros,models:b.models.sorted(),settingsChanges:b.settingsChanges,speedModes:b.speedModes)}
+        let result=bins.enumerated().map{index,b in TimelineBucket(id:index,entryRange:b.start..<b.end,startPosition:entries[b.start].position,endPosition:entries[b.end-1].position,firstResponse:b.firstResponse,lastResponse:b.lastResponse,responses:b.responses,measured:b.measured,inputSamples:b.inputCount,cacheSamples:b.cacheCount,inputMean:b.inputCount>0 ? b.inputSum/Double(b.inputCount):nil,cacheMean:b.cacheCount>0 ? b.cacheSum/Double(b.cacheCount):nil,cacheMinimum:b.cacheMinimum,speed:b.duration>0 ? b.generatedTokens/(b.duration/1000):nil,outputTokens:b.output,outputSamples:b.outputSamples,costMeanUSD:b.costMeanUSD,finals:b.finals,users:b.users,compactions:b.compactions,zeroCaches:b.zeros,models:b.models.sorted(),settingsChanges:b.settingsChanges,speedModes:b.speedModes)}
         buckets=result;byID=lookup;entryBuckets=mapping
         self.speed=speed.points(result,raw:{$0.speed},period:self.period);self.input=input.points(result,raw:{$0.inputMean},period:self.period);self.cache=cache.points(result,raw:{$0.cacheMean},period:self.period)
     }

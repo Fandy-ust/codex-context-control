@@ -1,3 +1,7 @@
+## 0.28.37
+
+- Show the estimated API cost per response in conversation trends, averaging grouped responses when all prices are available.
+
 ## 0.28.36
 
 - Compact menu quota windows and keep the local interrupted chat list visible even when empty.

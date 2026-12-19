@@ -260,6 +260,12 @@ private enum TimelinePlotKind:String {case speed,cache,events}
     @State private var page=0
     @State private var recordsExpanded=false
     private var index:Int{selection.focus(data) ?? data.buckets.count-1}
+    private func apiPrice(_ bucket:TimelineBucket)->String {
+        let label=bucket.responses==1 ? L("单次 API"):L("平均每次 API")
+        guard let usd=bucket.costMeanUSD else{return label+" ≈ —"}
+        let price=usd>0 && usd<0.0001 ? "<$0.0001":String(format:"$%.4f",usd)
+        return label+" ≈ "+price
+    }
     private func responseTime(_ bucket:TimelineBucket)->String? {
         let parser=ISO8601DateFormatter()
         let dates=data.entries[bucket.entryRange].compactMap{entry->Date? in
@@ -276,7 +282,9 @@ private enum TimelinePlotKind:String {case speed,cache,events}
     var body:some View {
         let b=data.buckets[index],label=labels[index],pageCount=max(1,Int(ceil(Double(b.entryRange.count)/20))),currentPage=min(page,pageCount-1)
         return VStack(alignment:.leading,spacing:9){
-            HStack{Text(b.title).font(.callout.weight(.medium));Spacer();Text(label.counts).font(.caption).foregroundStyle(.secondary)}
+            HStack{Text(b.title).font(.callout.weight(.medium));Text(label.counts).font(.caption).foregroundStyle(.secondary);Spacer()
+                if b.responses>0{Text(apiPrice(b)).font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(.green)}
+            }
             if let time=responseTime(b){Text(time).font(.caption2).foregroundStyle(.secondary).monospacedDigit()}
             HStack(spacing:12){metric(L("区间均速"),label.speed);metric(L("输入均量"),label.input);metric(L("缓存均量"),label.cache);metric(L("输出合计"),label.output)}
             Text(label.events).font(.caption).foregroundStyle(.secondary)

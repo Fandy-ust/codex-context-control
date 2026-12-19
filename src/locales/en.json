@@ -299,6 +299,8 @@
   "片段": "Segment",
   "事件": "Event",
   "悬停绘图区或横轴查看区间，点击固定": "Hover over a plot or its horizontal axis to inspect an interval; click to pin",
+  "单次 API": "API",
+  "平均每次 API": "Avg API",
   "区间均速": "Mean speed",
   "输入均量": "Mean input",
   "缓存均量": "Mean cache",

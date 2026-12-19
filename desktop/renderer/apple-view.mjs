@@ -52,7 +52,11 @@ export function chartDetailView({bucket:b,pinned,e,t,k,amount,modelName}){
 export function chartTooltipView({bucket:b,e,t,k,amount}){
   if(!b)return '';
   const metric=(label,value)=>`<div><span>${e(label)}</span><strong>${e(value)}</strong></div>`;
-  return `<strong>${e(b.firstResponse==null?t('对话事件','Conversation events'):t('响应 #{0}–#{1}','Responses #{0}–#{1}',b.firstResponse,b.lastResponse))}</strong>${responseTimeView(b,e)}<div class="chart-tooltip-metrics">${metric(t('区间均速','Interval speed'),b.speed==null?'—':amount(b.speed)+' t/s')}${metric(t('输入均量','Mean input'),k(b.inputMean))}${metric(t('缓存均量','Mean cache'),k(b.cacheMean))}${metric(t('输出合计','Total output'),k(b.outputSamples?b.output:null))}</div><p>${e(t('输入 {0} · 回复 {1} · 压缩 {2}','Inputs {0} · replies {1} · compactions {2}',b.users,b.finals,b.compactions))}</p>${chartSettingsView({bucket:b,e,t,compact:true})}`;
+  const usd=b.costMeanUSD;
+  const price=usd==null?'—':usd>0&&usd<0.0001?'<$0.0001':'$'+usd.toFixed(4);
+  const label=b.responses===1?t('单次 API','API'):t('平均每次 API','Avg API');
+  const cost=b.responses?`<span class="chart-api-cost">${e(label)} ≈ ${e(price)}</span>`:'';
+  return `<div class="chart-tooltip-header"><strong>${e(b.firstResponse==null?t('对话事件','Conversation events'):t('响应 #{0}–#{1}','Responses #{0}–#{1}',b.firstResponse,b.lastResponse))}</strong>${cost}</div>${responseTimeView(b,e)}<div class="chart-tooltip-metrics">${metric(t('区间均速','Interval speed'),b.speed==null?'—':amount(b.speed)+' t/s')}${metric(t('输入均量','Mean input'),k(b.inputMean))}${metric(t('缓存均量','Mean cache'),k(b.cacheMean))}${metric(t('输出合计','Total output'),k(b.outputSamples?b.output:null))}</div><p>${e(t('输入 {0} · 回复 {1} · 压缩 {2}','Inputs {0} · replies {1} · compactions {2}',b.users,b.finals,b.compactions))}</p>${chartSettingsView({bucket:b,e,t,compact:true})}`;
 }
 
 export function rawRecordsView({entries,page,pages,selectedID,e,t,amount,k,modelName}){
