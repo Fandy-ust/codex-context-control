@@ -78,3 +78,29 @@ test('Codex picker refresh uses all pages and rejects a repeated cursor',async()
   assert.deepEqual(requests.map(({method,params})=>[method,params.cursor]),[['model/list',undefined],['model/list','second']]);
   await assert.rejects(Bridge.prototype.listPickerModels.call({rpc:async()=>({data:[],nextCursor:'same'})}),/未完整加载/);
 });
+
+test('prose thresholds, extra columns and new model families keep rate semantics',()=>{
+  const prose=officialExample.replace(/Short context: .+/, 'Use **Short** for requests with up to 272,000 input tokens, including cached input. Above 272,000 input tokens, Long rates apply.')
+    .replace('### Standard pricing data','## STANDARD pricing')
+    .replace('| Model |','| Notes | Model |').replace('| gpt-6.2-sol |','| new | o9-next |');
+  assert.deepEqual(parseOpenAIPrices(prose,272000)['o9-next'].standard.short,[2,0.1,2.5,10]);
+  assert.equal(parseOpenAIPrices(prose.replace('Above 272,000','Above 300,000'),272000),null);
+  assert.equal(parseOpenAIPrices(prose.replace('1M','1K'),272000),null);
+  assert.deepEqual(parseOpenAIPrices(prose.replace('30m write','12h write'),272000),{});
+});
+
+test('chat price action follows downloaded prices and model changes, independent of missing usage',async()=>{
+  const {estimateConversation}=await import('../src/cost-estimate.mjs');
+  const {statisticsView}=await import('../desktop/renderer/apple-view.mjs');
+  const downloaded=structuredClone(bundledPrices);
+  const show=(book,model)=>{
+    const cost=estimateConversation([{id:'1',config:{model}}],book,'api');
+    const identity=value=>value;
+    return statisticsView({stats:{cost},e:identity,t:identity,amount:identity,period:0}).includes('data-action="refresh-model-prices"');
+  };
+  assert.equal(show(bundledPrices,'gpt-6-astra'),true);
+  assert.equal(show(downloaded,'gpt-6-astra'),false);
+  assert.equal(show(downloaded,'future-model'),true);
+  downloaded.models['future-model']=downloaded.models['gpt-6-astra'];
+  assert.equal(show(downloaded,'future-model'),false);
+});

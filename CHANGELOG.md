@@ -1,3 +1,7 @@
+## 0.28.38
+
+- Restore official price updates across pricing page formats and add a contextual refresh button to chat costs on Windows and macOS.
+
 ## 0.28.37
 
 - Show the estimated API cost per response in conversation trends, averaging grouped responses when all prices are available.

@@ -1,37 +1,46 @@
 export const openaiPricePage='https://developers.openai.com/api/docs/pricing';
 export const openaiPriceMarkdown=openaiPricePage+'.md';
 
-const tiers=new Map([
-  ['### Standard pricing data','standard'],
-  ['### Flex pricing data','flex'],
-  ['### Fast pricing data','fast']
-]);
-const header=['model',...['short','long'].flatMap(band=>['input','output','cached input','30m write','12h write'].map(rate=>band+' context '+rate))];
-const dollars=value=>/^\$\d+(?:\.\d+)?$/.test(value)?Number(value.slice(1)):NaN;
+const required=['short','long'].flatMap(band=>['input','cached input','30m write','output'].map(rate=>band+' context '+rate));
+const normalize=value=>value.replace(/(\*\*|`)/g,'').replace(/\s+/g,' ').trim().toLowerCase();
+const dollars=value=>/^\$\s*\d+(?:\.\d+)?$/.test(value)?Number(value.slice(1)):NaN;
+
+function validScope(markdown,expected){
+  const text=normalize(markdown);
+  if(!/\b(?:prices?\s+)?per (?:1\s?m|1 million|1,000,000) tokens\b/.test(text))return false;
+  // Verify both boundaries, even when the site switches between prose and symbols.
+  const boundary=/(?:short context\s*:\s*(?:≤|<=)|up to)\s*(\d{1,3}(?:,\d{3})+|\d+)\s*(k?) input tokens\b.{0,120}?(?:long context\s*:\s*>|above|more than)\s*(\d{1,3}(?:,\d{3})+|\d+)\s*(k?) input tokens\b/g;
+  const tokens=(n,k)=>Number(n.replaceAll(',',''))*(k?1000:1);
+  const matches=[...text.matchAll(boundary)];
+  return matches.length>0&&matches.every(([,a,k,b,l])=>tokens(a,k)===expected&&tokens(b,l)===expected);
+}
 
 export function parseOpenAIPrices(markdown,longContextAbove){
-  const unit=markdown.includes('Prices per 1M tokens.');
-  const threshold=/^Short context: ≤([\d,]+)K? input tokens\. Long context: >\1(K?) input tokens\.$/mi.exec(markdown);
-  if(!unit||!threshold||Number(threshold[1].replaceAll(',',''))*(threshold[2]?1000:1)!==longContextAbove)return null;
+  if(!validScope(markdown,longContextAbove))return null;
   const models=Object.create(null);
-  let tier,columns=null;
+  let tier,columns=null,width;
   for(const line of markdown.split(/\r?\n/)){
     const text=line.trim();
-    if(text.startsWith('#')){tier=tiers.get(text);columns=null;continue;}
-    if(!tier||!text.startsWith('|')||!text.endsWith('|'))continue;
-    const cells=text.slice(1,-1).split('|').map(cell=>cell.trim());
-    if(cells[0].toLowerCase()==='model'){
-      const labels=cells.map(cell=>cell.toLowerCase());
-      columns=labels.length===header.length&&header.every(label=>labels.includes(label))?header.map(label=>labels.indexOf(label)):null;
+    if(text.startsWith('#')){
+      tier=/^#+ (standard|fast|flex|ultrafast)(?: pricing(?: data)?)?$/.exec(normalize(text))?.[1];
+      columns=null;
       continue;
     }
-    const id=cells[0];
-    if(!columns||cells.length!==header.length||!/^gpt-[\w.-]+$/.test(id))continue;
-    // The estimator uses the published 30-minute cache-write rate.
-    const short=[1,3,4,2].map(index=>dollars(cells[columns[index]]));
-    const long=[6,8,9,7].map(index=>dollars(cells[columns[index]]));
-    if(![...short,...long].every(Number.isFinite))continue;
-    (models[id]??={})[tier]={short,long};
+    if(!tier||!text.includes('|'))continue;
+    const cells=text.replace(/^\||\|$/g,'').split('|').map(cell=>cell.trim());
+    const labels=cells.map(normalize);
+    if(labels.includes('model')){
+      width=labels.length;
+      columns=['model',...required].map(label=>labels.indexOf(label));
+      if(columns.some(i=>i<0||labels.lastIndexOf(labels[i])!==i))columns=null;
+      continue;
+    }
+    if(!columns||cells.length!==width)continue;
+    const id=cells[columns[0]].replace(/^`([^`]+)`$/,'$1');
+    if(!/^[a-z][\w.-]*$/i.test(id)||Object.hasOwn(Object.prototype,id))continue;
+    const rates=columns.slice(1).map(i=>dollars(cells[i]));
+    if(!rates.every(Number.isFinite))continue;
+    (models[id]??={})[tier]={short:rates.slice(0,4),long:rates.slice(4)};
   }
   return Object.fromEntries(Object.entries(models).filter(([,rates])=>rates.standard));
 }

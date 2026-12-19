@@ -451,3 +451,7 @@ input[type=text]{background:#ffffff08;color:inherit;border:1px solid var(--line)
 .interruptions.empty-list{gap:0;padding-top:7px}
 .interruptions .interrupt-item{padding:4px 0;gap:0}
 .interruptions .interrupt-item .error{margin:3px 0}
+
+.price-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.price-actions details[open]{width:100%;min-width:0}
+.price-actions>button{margin-left:auto}

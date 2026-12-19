@@ -27,7 +27,7 @@ struct ContextStatistics:Decodable,Sendable {
         struct Group:Decodable,Sendable,Identifiable {let model:String;let tier:String;let requests:Int;let usd:Double;var id:String{model+":"+tier}}
         let usd:Double?;let upperUSD:Double?;let maxWriteSurcharge:Double;let extraWriteTokens:Int;let pricedRequests:Int;let totalRequests:Int;let unpricedRequests:Int
         let unknownTier:Int;let unknownModel:Int;let unknownUsage:Int;let unsupportedRate:Int;let longContextCount:Int;let pricingMode:String?;let unverifiedWriteRequests:Int
-        let groups:[Group];let checkedAt:String;let source:String
+        let needsPriceRefresh:Bool?;let groups:[Group];let checkedAt:String;let source:String
     }
     let cost:Cost
     struct Response:Decodable,Sendable,Identifiable {
@@ -72,7 +72,15 @@ struct ContextStatistics:Decodable,Sendable {
             Group {
                 if let s=statistics {
                     VStack(alignment:.leading,spacing:16){
-                        ContextSummaryView(statistics:s)
+                        ContextSummaryView(statistics:s){
+                            do {
+                                _ = try await model.api(ControlAPI.refreshModelPrices,body:[:])
+                                guard statistics?.threadId==s.threadId else{return}
+                                loading=false
+                                deferred.statistics=nil;deferred.payload=nil
+                                await reload(force:true)
+                            }catch{self.error=error.localizedDescription}
+                        }
                         ContextResponseChart(responses:s.responses,events:s.timelineEvents,revision:s.threadId+":"+s.generatedAt+":"+Localization.language.rawValue,onInteractionChanged:{active in if chartInteracting != active{chartInteracting=active}}).equatable()
                         VStack(spacing:0){
                             HStack {Text(L("分类"));Spacer();Text(L("条目")).frame(width:65,alignment:.trailing);Text(L("占用（估算）")).frame(width:115,alignment:.trailing)}.font(.caption).foregroundStyle(.secondary).padding(.bottom,8)
@@ -141,6 +149,8 @@ struct ContextStatistics:Decodable,Sendable {
 
 struct ContextSummaryView:View {
     let statistics:ContextStatistics
+    let refreshPrices:() async -> Void
+    @State private var refreshingPrices=false
     private func amount(_ n:Int?)->String {n.map{ $0>=1000000 ? (Double($0)/1000000).formatted(.number.precision(.fractionLength(0...2)))+"M":$0>=1000 ? (Double($0)/1000).formatted(.number.precision(.fractionLength(0...1)))+"K":$0.formatted()} ?? L("待观测")}
     private func money(_ n:Double?)->String {n.map{String(format:"$%.2f",$0)} ?? L("待估算")}
     var body:some View {
@@ -185,6 +195,15 @@ struct ContextSummaryView:View {
                     Link(L("官方 API 价格"),destination:URL(string:cost.source)!)
                 }.font(.caption).foregroundStyle(.secondary).padding(.top,8)
             }.font(.caption).foregroundStyle(.secondary)
+            if cost.needsPriceRefresh==true || cost.unknownModel>0 || cost.checkedAt.isEmpty {
+                HStack {
+                    Spacer()
+                    Button(L("更新模型价格"),systemImage:"arrow.clockwise"){
+                        refreshingPrices=true
+                        Task{await refreshPrices();refreshingPrices=false}
+                    }.controlSize(.small).disabled(refreshingPrices)
+                }
+            }
         }.padding(14).background(.white.opacity(0.035),in:RoundedRectangle(cornerRadius:12))
     }
 }

@@ -57,7 +57,7 @@ export function estimateConversation(responses,priceBook=readModelPrices(),mode=
     else if(cost.reason==='unknown_usage')unknownUsage++;
     else unsupportedRate++;
   }
-  return {currency:'USD',checkedAt:priceBook.checkedAt,source:priceBook.source,pricingMode:mode,scope:'own_thread',basis:'standard_rates',writeEstimateMethod:'uncached_input_when_zero',
+  return {currency:'USD',needsPriceRefresh:priceBook===bundledPrices||unknownModel>0||unsupportedRate>0,checkedAt:priceBook.checkedAt,source:priceBook.source,pricingMode:mode,scope:'own_thread',basis:'standard_rates',writeEstimateMethod:'uncached_input_when_zero',
     usd:priced>0?usd:null,upperUSD:priced>0?upperUSD:null,maxWriteSurcharge,extraWriteTokens,rangeBasis:'zero_to_all_uncached_input',pricedRequests:priced,totalRequests:seen.size,unpricedRequests:seen.size-priced,
     unknownTier,unknownModel,unknownUsage,unsupportedRate,longContextCount,unverifiedWriteRequests,
     breakdown,groups:[...groups.values()]};

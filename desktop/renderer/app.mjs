@@ -542,7 +542,7 @@ function renderTray(force=false){if(!force&&reserveUI.editing())return;
  bindSliders();for(const row of document.querySelectorAll('.tray-row')){row.addEventListener('mouseleave',()=>{if(dragging||traySaving.has(row.dataset.id))return;trayFeedback.delete(row.dataset.id);const chat=state.threads.find(t=>t.id===row.dataset.id),d=threadDraft(chat);if(d){trayDrafts.set(chat.id,d);updateTrayDraft(chat.id,d,chat.modelMetadata);}});row.addEventListener('click',event=>{if(!event.target.closest('button,.slider'))api.invoke('open-main',{id:row.dataset.id});});row.addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target===row)api.invoke('open-main',{id:row.dataset.id});});}}
 function detailsPage(){return detailsView({title:chatName(current()),stats,content:stats?statsBody():statsLoading?statsBody():'<div class="empty">'+e(t('暂无上下文统计','No context statistics'))+'</div>',loading:statsLoading,error:statsError,auto,e,t});}
 
-function statsBody(){return statisticsView({stats,period,e,t,k,amount,money,modelName:modelDisplayName});}
+function statsBody(){return statisticsView({stats,disablePriceRefresh:!serviceAvailable||preferences.demo,period,e,t,k,amount,money,modelName:modelDisplayName});}
 
 function drawCharts(){
   cancelChartPointer();
@@ -826,9 +826,14 @@ root.addEventListener('click',async event=>{const button=event.target.closest('[
     if(action==='scan'){await run('scan');await refresh();if(settingsOpen)render();return;}
     if(action==='refresh-codex-models'){await run(action);await refresh();render();return;}
     if(action==='refresh-model-prices'){
+      const epoch=detailsEpoch;
       const result=await run(action);
       if(!result)return;
       await refresh();
+      if(detailsOpen&&!settingsOpen&&epoch===detailsEpoch){
+        detailsEpoch++;statsLoading=false;deferredStats=null;hover=null;
+        await loadStats(true);
+      }
       if(result.updatedModels?.length)notify(t('已更新模型价格：{0}','Updated model prices: {0}',result.updatedModels.join(', ')));
       else notify(t('已核对 {0} 个模型的官方价格，费率无变化','Checked official prices for {0} models. No rates changed.',result.count));
       return;

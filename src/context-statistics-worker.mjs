@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {historySourcesUnchanged} from './context-history.mjs';
 import {performance} from 'node:perf_hooks';
 import {localUsageObservation} from './core/usage-observation.mjs';
-import {readModelPrices,costPricingMode} from './model-prices.mjs';
+import {bundledPrices,readModelPrices,costPricingMode} from './model-prices.mjs';
 import {readHistory,createHistoryCache,analyzeEvents,buildTimeline,tokenCacheStats} from './context-statistics.mjs';
 const history=createHistoryCache({projectEvent:statisticsEvent}),results=new Map();
 parentPort.on('message',({taskId,id,refresh,mode='statistics',knownResultKey})=>{
@@ -16,7 +16,7 @@ parentPort.on('message',({taskId,id,refresh,mode='statistics',knownResultKey})=>
     const previous=results.get(resultId);
     const prices=mode==='statistics'?readModelPrices():undefined;
     const pricingMode=prices?costPricingMode():undefined;
-    const priceKey=prices?JSON.stringify([pricingMode,prices]):null;
+    const priceKey=prices?JSON.stringify([pricingMode,prices===bundledPrices,prices]):null;
     const samePrices=previous?.priceKey===priceKey;
     let entry=previous;
     if(!refresh&&previous&&samePrices&&historySourcesUnchanged(workerData.home,previous.sources)){resultCacheHit=true;}
