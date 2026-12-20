@@ -15,7 +15,7 @@ export function nativeAccountSession({home,binary=realBinary(),launcherArgs=[],t
     closing=(async()=>{let timer;try{await Promise.race([exited,new Promise(resolve=>{timer=setTimeout(resolve,1500);})]);}finally{clearTimeout(timer);}if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await exited;}})();closing.catch(()=>{});return closing;
   }
   child.on('error',close);child.on('exit',close);child.stdin.on('error',close);
-  function call(method,params={}){if(closed)return Promise.reject(Error('账号连接已关闭，请重试'));return new Promise((resolve,reject)=>{const id=++sequence,timer=setTimeout(()=>{calls.delete(id);reject(Error('账号请求超时，请重试'));},timeout);calls.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({id,method,params})+'\n');});}
+  function call(method,params={},deadline=timeout){if(closed)return Promise.reject(Error('账号连接已关闭，请重试'));return new Promise((resolve,reject)=>{const id=++sequence,timer=setTimeout(()=>{calls.delete(id);reject(Error('账号请求超时，请重试'));},Math.min(timeout,deadline));calls.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({id,method,params})+'\n');});}
   lines.on('line',line=>{
     total+=line.length;if(total>4*1024*1024){close();return;}
     let message;try{message=JSON.parse(line);}catch{return;}
@@ -24,7 +24,7 @@ export function nativeAccountSession({home,binary=realBinary(),launcherArgs=[],t
   });
   const ready=call('initialize',{clientInfo:{name:'context_manager_accounts',version:'1'}}).then(()=>{child.stdin.write(JSON.stringify({method:'initialized'})+'\n');});
   ready.catch(()=>{});
-  return {close,async rateLimits(){await ready;return call('account/rateLimits/read');},async read({refresh=false,quota=false}={}){await ready;const value=await call('account/read',{refreshToken:refresh});if(quota)await call('account/rateLimits/read');return value?.account;},
+  return {close,async rateLimits(deadline){await ready;return call('account/rateLimits/read',{},deadline);},async read({refresh=false,quota=false}={}){await ready;const value=await call('account/read',{refreshToken:refresh});if(quota)await call('account/rateLimits/read');return value?.account;},
     async login(onURL){await ready;
       let timer;const completed=new Promise((resolve,reject)=>{login={resolve,reject,id:null};timer=setTimeout(()=>{login?.reject(Error('账号授权超时，请重试'));login=null;close();},loginTimeout);});completed.catch(()=>{});
       try{const result=await call('account/login/start',{type:'chatgpt'});if(login)login.id=result.loginId;

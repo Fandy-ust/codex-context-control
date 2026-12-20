@@ -32,7 +32,9 @@ struct ContextStatistics:Decodable,Sendable {
     let cost:Cost
     struct Response:Decodable,Sendable,Identifiable {
         struct Estimate:Decodable,Sendable {let usd:Double?;let upperUSD:Double?;let reason:String?;let tier:String?;let contextBand:String?;let writeEstimated:Bool?;let breakdown:[CostPart]?}
-        let costEstimate:Estimate?
+        struct Account:Decodable,Sendable,Equatable {let name:String;let plan:String?;let estimated:Bool}
+        let responseAccount:Account?
+        let branchChanged:Bool?;let inherited:Bool?;let accountChanged:Bool?;let weeklyQuotaPercent:Double?;let fiveQuotaPercent:Double?;let costEstimate:Estimate?
         struct Config:Decodable,Sendable {let model:String?;let effort:String?;let serviceTier:String?;let contextWindow:Int?;let compactThreshold:Int?}
         let id:String;let index:Int;let position:Int;let eventType:String;let timestamp:String;let turnId:String?;let kind:String
         let inputTokens:Int?;let outputTokens:Int?;let reasoningTokens:Int?;let cachedInputTokens:Int?;let cacheWriteTokens:Int?;let cacheDelta:Int?;let cacheHitRate:Double?
@@ -43,7 +45,7 @@ struct ContextStatistics:Decodable,Sendable {
         let tokensEstimate:Int?;let images:Int;let retainedItems:Int?;let responseId:String?
     }
     let timelineEvents:[TimelineEvent]
-    let responses:[Response];let cachedInputTokens:Int?;let cacheWriteTokens:Int?
+    let inheritedResponses:Int?;let responses:[Response];let cachedInputTokens:Int?;let cacheWriteTokens:Int?
     let inputTokens:Int?;let visibleTokens:Int;let unclassified:Unclassified
     let categories:[Category];let toolCalls:[Tool];let reasoningGenerated:Int;let sampledResponses:Int
     let compactionCount:Int;let plaintextSummaryItems:Int;let tokenizer:String;let notes:[String]
@@ -80,6 +82,9 @@ struct ContextStatistics:Decodable,Sendable {
                                 deferred.statistics=nil;deferred.payload=nil
                                 await reload(force:true)
                             }catch{self.error=error.localizedDescription}
+                        }
+                        if let count=s.inheritedResponses,count>0 {
+                            Text(L("前 {0} 条响应继承自原对话，费用仅统计本分支新增请求。",count)).font(.caption).foregroundStyle(.secondary)
                         }
                         ContextResponseChart(responses:s.responses,events:s.timelineEvents,revision:s.threadId+":"+s.generatedAt+":"+Localization.language.rawValue,onInteractionChanged:{active in if chartInteracting != active{chartInteracting=active}}).equatable()
                         VStack(spacing:0){

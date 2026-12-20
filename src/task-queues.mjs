@@ -105,7 +105,7 @@ export function createTaskQueues({load=()=>({}),save=()=>{},quota,thread,start,p
             if(running.kind!=='current'&&running.status==='interrupted'&&!q.pause){q.pause={kind:'manual'};q.message='任务已中断，请手动继续';}
           }else{
             q.state=active(q)?'running':'stopping';
-            if(active(q)){const gate=queueQuotaGate(config,quota.state(),now());if((running.kind==='current'?gate.valid&&gate.blocked:gate.hard)&&owned?.executionId===running.executionId&&owned.status==='running'&&!running.interruptRequested){running.interruptRequested=true;persist();try{await interrupt(q.id,running.executionId);q.pause={kind:'quota',scope:quota.state().accountScope,windows:gate.windows.filter(w=>w.remaining<=w.reserve)};q.message='已到保留额度，已请求停止当前轮次；持续监视保持开启';}catch(error){running.interruptRequested=false;q.message=error.message;}}else if(!gate.valid)q.message='等待有效额度，持续监视保持开启';else if(gate.blocked)q.message='额度触线，当前轮次结束后暂停';}
+            if(active(q)){const gate=queueQuotaGate(config,quota.state(),now());if((running.kind==='current'?gate.valid&&gate.blocked:gate.hard)&&owned?.executionId===running.executionId&&owned.status==='running'&&!running.interruptRequested){running.interruptRequested=true;persist();try{await interrupt(q.id,running.executionId,gate.windows);q.pause={kind:'quota',scope:quota.state().accountScope,windows:gate.windows.filter(w=>w.remaining<=w.reserve)};q.message='已到保留额度，已请求停止当前轮次；持续监视保持开启';}catch(error){running.interruptRequested=false;q.message=error.message;}}else if(!gate.valid)q.message='等待有效额度，持续监视保持开启';else if(gate.blocked)q.message='额度触线，当前轮次结束后暂停';}
             continue;
           }
         }

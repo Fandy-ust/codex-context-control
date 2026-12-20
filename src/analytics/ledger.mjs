@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {canonicalLocalPath, pathInside} from '../local-path.mjs';
-import {DAY} from '../core/quota-statistics.mjs';
+import {isRolloutPath, resolveRolloutPath, readRolloutChunks} from '../rollout-file.mjs';
+import {DAY,localHourReader} from '../core/quota-statistics.mjs';
 import {numericRecords,mergeRequests} from './sync-records.mjs';
+import {forgetPlans,rememberPlans} from './annual-plans.mjs';
 
 const RETENTION = 366 * DAY;
 const MAX_RECORD = 1024 * 1024;
@@ -82,6 +84,9 @@ export class QuotaLedger {
       }catch(error){this.db.exec('ROLLBACK');throw error;}
     }
     this.putSource = this.db.prepare('INSERT OR REPLACE INTO sources VALUES (?,?)');
+    this.db.exec('CREATE TABLE IF NOT EXISTS subscription_days (scope TEXT, day TEXT, plan TEXT, at INTEGER, PRIMARY KEY(scope,day))');
+    this.planDay=this.db.prepare('INSERT INTO subscription_days VALUES(?,?,?,?) ON CONFLICT(scope,day) DO UPDATE SET plan=excluded.plan,at=excluded.at WHERE excluded.at>subscription_days.at');
+    this.local=localHourReader(Intl.DateTimeFormat().resolvedOptions().timeZone);
     this.putRequest = this.db.prepare("INSERT INTO requests VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE requests.source=excluded.source AND json_extract(requests.data,'$.written') IS NULL AND json_extract(excluded.data,'$.written') IS NOT NULL");
     this.putQuota = this.db.prepare('INSERT INTO snapshots VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET at=excluded.at,data=excluded.data WHERE excluded.at>=snapshots.at');
   }
@@ -95,7 +100,7 @@ export class QuotaLedger {
     const id = snapshotId(value);
     this.putQuota.run(id, source, value.scope, value.at, JSON.stringify(value));
   }
-  recordLive({scope, buckets, at,accountGroup,identity,label}) {
+  recordLive({scope, buckets, at,accountGroup,identity,label,plan,expiresAt}) {
     if (!/^(account:[a-f0-9]{32}|unidentified)$/.test(scope)) return;
     if(this.metadata('currentScope')!==scope){
       this.setMetadata('accountSince',at);
@@ -108,9 +113,10 @@ export class QuotaLedger {
       this.setMetadata('accountProfiles',profiles);
     }
     for (const bucket of buckets || []) this.snapshot(projectQuota(bucket, {scope, at, bucketId: bucket.id}));
+    if(plan&&accountGroup)rememberPlans(this,[{id:accountGroup,plan,at,expiresAt}]);
     this.setMetadata('currentScope', scope);this.prune();
   }
-  consume(event, source, offset) {
+  consume(event, source, periods) {
     const at = Date.parse(event.timestamp), p = event.payload || {};
     if (event.type === 'turn_context' && text(p.model)) source.model = p.model;
     if (event.type === 'event_msg' && p.type === 'thread_settings_applied' && text(p.thread_settings?.model)) source.model = p.thread_settings.model;
@@ -125,19 +131,55 @@ export class QuotaLedger {
       if (!id) {source.unidentifiedRequests = (source.unidentifiedRequests || 0) + 1;return;}
       const rawCached = count(usage.cached_input_tokens), cached = rawCached != null && rawCached <= input ? rawCached : null;
       const record = {id, at, thread: source.id, model: source.model || null, project: source.project, name: source.name,
-        input, output, cached, written:count(usage.cache_write_input_tokens),scope:this.scopeAt(at)};
+        input, output, cached, written:count(usage.cache_write_input_tokens),scope:this.scopeAt(at,periods)};
       if(at<=(this.metadata('deletedAccountScopes')?.[record.scope]??0))return;
       this.putRequest.run(id, source.id, at, JSON.stringify(record));
     }
     if (event.type === 'event_msg' && p.type === 'token_count') {
       const limits = p.rate_limits;
+      const plan=limits?.plan_type;
+      if(typeof plan==='string' && /^[a-z0-9_-]{1,48}$/i.test(plan)){
+        const scope=this.scopeAt(at,periods);
+        if(scope?.startsWith('account:')&&at>(this.metadata('deletedAccountScopes')?.[scope]??0)){
+          this.planDay.run(scope,this.local(at).date,plan.toLowerCase(),at);
+        }
+      }
       if (limits) this.snapshot(projectQuota(limits, {at, bucketId: limits.limit_id}), source.id);
     }
+  }
+  consumeLine(line,source,periods) {
+    // Ignore message bodies and tool payloads, including in archived files.
+    const prefix=line.subarray(0,320).toString('utf8');
+    if(!/"type"\s*:\s*"(turn_context|token_usage_record|event_msg)"/.test(prefix))return;
+    try {this.consume(JSON.parse(line.toString('utf8')),source,periods);}
+    catch {source.invalidRecords=(source.invalidRecords||0)+1;}
+  }
+  scanCompressed(file,source,periods) {
+    // Archived streams are immutable. Decode once per fingerprint and commit
+    // the whole file atomically. Keep at most one incomplete record in memory.
+    let carry=Buffer.alloc(0),dropping=false;
+    return readRolloutChunks(file,{maxBytes:1024*1024*1024},chunk=>{
+      let begin=0;
+      if(dropping){
+        const end=chunk.indexOf(10);
+        if(end<0)return;
+        dropping=false;begin=end+1;
+      }
+      const block=carry.length?Buffer.concat([carry,chunk]):chunk;
+      let end;
+      while((end=block.indexOf(10,begin))>=0){
+        if(end-begin<MAX_RECORD)this.consumeLine(block.subarray(begin,end),source,periods);
+        begin=end+1;
+      }
+      dropping=block.length-begin>=MAX_RECORD;
+      carry=dropping?Buffer.alloc(0):block.subarray(begin);
+    }).physicalRead;
   }
   scan({rows = null, budget = 16 * 1024 * 1024,all=false,includeIds=[]} = {}) {
     if(!fs.existsSync(this.home))return this.progress;
     const list = rows || nativeRows(this.home,{all,includeIds}), root = canonicalLocalPath(this.home), cutoff = this.now() - RETENTION;
     const lookup=this.db.prepare('SELECT id,data FROM sources WHERE id=?');
+    const periods=this.metadata('accountPeriods')||[];
     const known=new Map(list.flatMap(row=>{if(typeof row?.id!=='string')return [];const p=lookup.get(row.id);return p?[[p.id,JSON.parse(p.data)]]:[];}));
     let remaining = budget, files = 0, pending = 0, unreadable = 0, bytesRead = 0;
     // Resume the first incomplete source before starting another large file.
@@ -145,20 +187,31 @@ export class QuotaLedger {
     for (const row of list) {
       if (!text(row.id, 180) || !row.rollout_path) continue;
       let file, stat;
-      try {file = canonicalLocalPath(row.rollout_path);if (!pathInside(root, file) || !file.endsWith('.jsonl')) continue;stat = fs.statSync(file);if (!stat.isFile() || stat.mtimeMs < cutoff) continue;} catch {unreadable++;continue;}
+      if(!isRolloutPath(row.rollout_path))continue;
+      try {file = canonicalLocalPath(resolveRolloutPath(row.rollout_path));if (!pathInside(root, file) || !isRolloutPath(file)) continue;stat = fs.statSync(file);if (!stat.isFile() || stat.mtimeMs < cutoff) continue;} catch {unreadable++;continue;}
       files++;
       const old = known.get(row.id), fingerprint = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
-      if (old?.fingerprint === fingerprint && !old.pending) continue;
+      // Upgrade cursors lazily. Replaying a file is idempotent by request ID.
+      const backfill=all && !old?.plansIndexed;
+      if (!backfill && old?.fingerprint === fingerprint && !old.pending) continue;
       if (remaining <= 0) {pending++;continue;}
-      const append = old?.file === file && old.dev === stat.dev && old.ino === stat.ino && stat.size >= old.size && (old.pending || stat.size > old.size);
+      const compressed=file.endsWith('.zst');
+      if(compressed && stat.size>remaining && bytesRead>0){pending++;continue;}
+      const append = !backfill && !compressed && old?.file === file && old.dev === stat.dev && old.ino === stat.ino && stat.size >= old.size && (old.pending || stat.size > old.size);
       const source = append ? {...old} : {id: row.id, file, dev: stat.dev, ino: stat.ino, offset: 0, model: null, dropping: false};
       source.name = text(row.name, 120);source.project = text(path.basename(row.cwd || ''), 160) || '未分类';
+      if(!append)source.plansIndexed=true;
       let handle;
       this.db.exec('BEGIN IMMEDIATE');
       try {
         // Rollbacks and compaction do not refund already observed consumption.
         // Restart the file cursor after replacement, but retain the numeric ledger.
-        handle = fs.openSync(file, 'r');let waiting = false;
+        if(compressed){
+          const read=this.scanCompressed(file,source,periods);
+          bytesRead+=read;remaining-=read;
+          source.offset=stat.size;
+        }else handle=fs.openSync(file,'r');
+        let waiting=false;
         while (source.offset < stat.size && remaining > 0) {
           const buffer = Buffer.alloc(Math.min(MAX_RECORD, stat.size - source.offset));
           const length = fs.readSync(handle, buffer, 0, buffer.length, source.offset);
@@ -168,13 +221,7 @@ export class QuotaLedger {
           if (source.dropping) {const end = block.indexOf(10);if (end < 0) {source.offset += length;continue;}begin = end + 1;source.dropping = false;}
           let end;
           while ((end = block.indexOf(10, begin)) >= 0) {
-            const line = block.subarray(begin, end);
-            // Most history consists of messages. Only parse the narrow event
-            // families needed by the ledger; raw text never leaves this scope.
-            const prefix = line.subarray(0, 320).toString('utf8');
-            if (/"type"\s*:\s*"(turn_context|token_usage_record|event_msg)"/.test(prefix)) {
-              try {this.consume(JSON.parse(line.toString('utf8')), source, source.offset + begin);} catch {source.invalidRecords = (source.invalidRecords || 0) + 1;}
-            }
+            this.consumeLine(block.subarray(begin,end),source,periods);
             begin = end + 1;
           }
           if (begin) source.offset += begin;
@@ -195,8 +242,7 @@ export class QuotaLedger {
     for (const table of ['requests', 'snapshots']) this.db.exec(`DELETE FROM ${table} WHERE id IN (SELECT id FROM ${table} ORDER BY at DESC LIMIT -1 OFFSET 250000)`);
     this.db.exec('PRAGMA wal_checkpoint(PASSIVE)');
   }
-  scopeAt(at){
-    const periods=this.metadata('accountPeriods')||[];
+  scopeAt(at,periods=this.metadata('accountPeriods')||[]){
     for(let i=periods.length-1;i>=0;i--)if(at>=periods[i].at)return periods[i].scope;
     return at>=this.metadata('accountSince')&&this.metadata('accountSince')?this.metadata('currentScope'):null;
   }
@@ -221,10 +267,12 @@ export class QuotaLedger {
       const deleted=this.metadata('deletedAccountScopes')||{},profiles=this.metadata('accountProfiles')||{};
       for(const scope of scopes){
         this.db.prepare("DELETE FROM requests WHERE json_extract(data,'$.scope')=?").run(scope);
+        this.db.prepare("DELETE FROM subscription_days WHERE scope=?").run(scope);
         this.db.prepare('DELETE FROM snapshots WHERE scope=?').run(scope);deleted[scope]=this.now();
         if(groups[scope])delete profiles[groups[scope]];
       }
       const bindings=this.metadata('cloudBindings')||{},related=new Set([id,...Object.keys(bindings).filter(key=>scopes.includes(bindings[key].scope))]);
+      forgetPlans(this,[...related,...groupIds,...scopes]);
       for(const account of related){this.db.prepare('DELETE FROM cloud_shards WHERE account=?').run(account);delete bindings[account];}
       this.setMetadata('cloudBindings',bindings);
       if(related.has(this.metadata('cloudBinding')?.account))this.setMetadata('cloudBinding',null);
@@ -237,11 +285,14 @@ export class QuotaLedger {
     // Account labels and encrypted identity envelopes are not report metadata.
     this.setMetadata('syncSelection',{enabled,deviceId,statisticsMode,includeUnassigned,excludedAccounts,excludedDevices,accounts:accounts.map(({id,scopes=[]})=>({id,scopes}))});
   }
-  read(days = 84, history = null, refresh = false) {
+  read(days = 84, history = null, refresh = false, annual = false) {
     const cutoff = this.now() - Math.min(366, Math.max(1, days)) * DAY;
     history?.prepare(cutoff, refresh);
     const local=history ? history.localRead(cutoff) : this.localRead(cutoff);
-    const selection=this.metadata('syncSelection'),current=this.metadata('currentScope'),groups=this.metadata('accountGroups')||{};
+    const saved=this.metadata('syncSelection'),current=this.metadata('currentScope'),groups=this.metadata('accountGroups')||{};
+    // Annual reports have a temporary account picker. Keep the device exclusions
+    // and cloud opt-in, and never persist this selection to the analytics settings.
+    const selection=annual?{...saved,statisticsMode:'all',includeUnassigned:true}:saved;
     const bindings=this.metadata('cloudBindings')||{},legacy=this.metadata('cloudBinding');
     if(legacy&&!bindings[legacy.account])bindings[legacy.account]=legacy;
     // Only cache the selected shards. Local/remote filtering and account
@@ -297,7 +348,30 @@ export class QuotaLedger {
     const buckets=new Map();
     for(const r of localRequests){const account=profiles.find(p=>matches(p,r.scope))?.id||groups[r.scope]||r.scope||'unassigned';if(!buckets.has(account))buckets.set(account,[]);buckets.get(account).push(r);}
     for(const r of remote){if(!buckets.has(r.account))buckets.set(r.account,[]);buckets.get(r.account).push(...r.requests.filter(v=>v.at>=cutoff));}
-    const requests=[...buckets].flatMap(([account,rows])=>mergeRequests(rows,[]).map(r=>({...r,id:selection?account+':'+r.id:r.id})));
+    const requests=[...buckets].flatMap(([account,rows])=>mergeRequests(rows,[]).map(r=>({...r,id:selection?account+':'+r.id:r.id,...(annual?{annualAccount:account}:{})})));
+    if(annual){
+      const chats=new Map(nativeRows(this.home,{all:true}).map(r=>[r.id,r]));
+      for(const r of requests){
+        const chat=chats.get(r.thread);
+        if(!chat)continue;
+        r.name=text(chat.name,120)||r.name;
+        r.projectKey=chat.cwd;
+        r.project=path.basename(chat.cwd||'')||r.project;
+      }
+      const selectedAccounts=[...buckets.keys()].filter(id=>{
+        if(id==='unassigned'||id==='unidentified')return !!saved?.includeUnassigned;
+        if(saved?.statisticsMode==='selected')return !saved.excludedAccounts?.includes(id);
+        if(saved?.statisticsMode==='current')return id===(currentProfile?.id||groups[current]||current);
+        return true;
+      });
+      const planDays=new Map();
+      if(localEnabled)for(const {scope,plan,day} of this.db.prepare('SELECT * FROM subscription_days WHERE at>=? ORDER BY at').iterate(cutoff)){
+        const id=profiles.find(p=>matches(p,scope))?.id||groups[scope]||scope;
+        if(!planDays.has(id))planDays.set(id,new Map());
+        planDays.get(id).set(day,plan);
+      }
+      return {requests,selectedAccounts,planDays,progress:this.metadata('progress')||this.progress};
+    }
     return {requests,snapshots:mergeSnapshots(localSnapshots,remote),currentScope:current,progress:this.metadata('progress')||this.progress};
   }
   localRead(cutoff=this.now()-RETENTION, before=Number.MAX_SAFE_INTEGER) {

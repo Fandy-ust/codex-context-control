@@ -147,12 +147,16 @@ private struct InterruptedChatList:View {
         HStack {
             Text(L("中断列表")+" · "+String(rows.count)).bold()
             Spacer()
-            if rows.isEmpty {Text(L("暂无中断的聊天")).foregroundStyle(.secondary)} else {
+            Toggle(L("额度恢复后自动继续"),isOn:Binding(get:{model.quotaReserve?.autoResume == true},set:{model.setReserve("autoResume",$0)}))
+                .toggleStyle(.switch).controlSize(.small)
+        }
+        if !rows.isEmpty {
+            HStack {
+                Text(L("使用当前账号继续原聊天")).foregroundStyle(.secondary)
+                Spacer()
                 Button(L("全部继续")){model.continueChats(rows.filter{!$0.busy})}
                     .buttonStyle(.borderedProminent).disabled(rows.allSatisfy{$0.busy} || model.quotaReserve?.login==nil)
             }
-        }
-        if !rows.isEmpty {
             ScrollView {
                 VStack(alignment:.leading,spacing:8){
                     ForEach(rows){ row in
@@ -172,23 +176,39 @@ private struct InterruptedChatList:View {
                     }
                 }
             }.frame(height:min(132,CGFloat(rows.count)*(settings ? 54:36)))
-            Text(L(settings ? "使用当前账号在原聊天发送继续指令。移除仅清除本机记录。":"使用当前账号继续原聊天")).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            if settings {Text(L("使用当前账号在原聊天发送继续指令。移除仅清除本机记录。")).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
         }
     }
 }
 struct ReserveToolbox:View {
     @ObservedObject var model:Controller
     @State private var open=false
+    @State private var annual=false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body:some View {
         VStack(alignment:.trailing,spacing:10){
             if open {
                 VStack(alignment:.leading){
-                    Text(L("快捷工具箱")).font(.headline)
+                    HStack {
+                        Text(L("快捷工具箱")).font(.headline)
+                        Spacer()
+                        Button(L("加入中断列表")){model.addInterrupted()}
+                            .disabled(model.selected == nil || model.selected?.ambiguous == true || model.selected?.ephemeral == true || model.selected?.canAcceptDirectInput == false || model.quotaReserve?.interrupted?.contains(where:{$0.id == model.selectedID}) == true)
+                        Button(L("中断当前聊天")){model.interruptSelected()}
+                            .disabled(model.selected?.connected != true || model.selected?.turnId == nil || !["active","inProgress"].contains(model.selected?.status ?? "") || model.selected?.ephemeral == true || model.selected?.canAcceptDirectInput == false)
+                    }
                     ReservePanel(model:model)
                 }.padding(12).frame(width:376).background(.regularMaterial,in:RoundedRectangle(cornerRadius:20))
                  .shadow(color:.black.opacity(0.25),radius:18,y:8)
                  .transition(.scale(scale:0.45,anchor:.bottomTrailing).combined(with:.opacity))
+            } else {
+                Button{annual=true}label:{
+                    Image(systemName:"book.pages").font(.title3).foregroundStyle(Color(red:1,green:0.86,blue:0.60))
+                        .frame(width:42,height:42)
+                        .background(Color(red:0.13,green:0.23,blue:0.41),in:RoundedRectangle(cornerRadius:15))
+                        .overlay(RoundedRectangle(cornerRadius:15).stroke(.orange.opacity(0.5)))
+                }.buttonStyle(.plain).help(L("年度报告")).accessibilityLabel(L("年度报告"))
+                 .sheet(isPresented:$annual){AnnualReportView(model:model)}
             }
             Button{withAnimation(reduceMotion ? nil:.spring(response:0.38,dampingFraction:0.72)){open.toggle()}}label:{
                 Image(systemName:"wrench.and.screwdriver").frame(width:42,height:42)

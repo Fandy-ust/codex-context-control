@@ -27,6 +27,7 @@ struct CompensationState:Decodable,Equatable {let enabled:Bool;let pending:Bool;
 struct ResponseSpeed:Decodable,Equatable {let tokensPerSecond:Double;let direction:String?;let samples:[Double?]?}
 struct Chat: Identifiable, Decodable,Equatable {
     let id:String;let name:String?;let model:String?;var effort:String?=nil;let cwd:String?;let status:String?
+    var turnId:String?=nil
     let connected:Bool;let ambiguous:Bool;let phase:String?;let message:String?
     let taskQueueSupported:Bool?;let taskQueueRestartRequired:Bool?
     var queueRestartRequired:Bool{taskQueueRestartRequired == true || (connected && taskQueueSupported == false)}
@@ -130,6 +131,7 @@ struct InterruptedChat:Decodable,Equatable,Identifiable {
 }
 struct QuotaReserveState:Decodable,Equatable {
     let interrupted:[InterruptedChat]?
+    let autoResume:Bool?
     struct Period:Decodable,Equatable,Identifiable {
         let key:String,reset:Int,known:Bool,paused:Bool,hit:Bool
         var id:String {key}
@@ -219,6 +221,26 @@ struct ServiceSettings: Decodable {let node:String}
     @Published var quotaReserve:QuotaReserveState?
     @Published var reserveError:String?
     private var reserveSave:Task<Void,Never>?
+    func addInterrupted(){
+        guard let id=selected?.id else{return}
+        Task {
+            do {
+                let data=try await api(ControlAPI.quotaActivation,body:["action":"add-interrupted","id":id])
+                quotaReserve=try JSONDecoder().decode(QuotaReserveState.self,from:data)
+                reserveError=nil
+            } catch {reserveError=error.localizedDescription}
+        }
+    }
+    func interruptSelected(){
+        guard let chat=selected,let turn=chat.turnId else{return}
+        Task {
+            do {
+                let data=try await api(ControlAPI.quotaActivation,body:["action":"interrupt-selected","id":chat.id,"turnId":turn])
+                quotaReserve=try JSONDecoder().decode(QuotaReserveState.self,from:data)
+                reserveError=nil
+            } catch {reserveError=error.localizedDescription}
+        }
+    }
     func continueChats(_ rows:[InterruptedChat],dismiss:Bool=false){
         let login=quotaReserve?.login ?? ""
         let items=rows.map{["id":$0.id,"turnId":$0.turnId]}

@@ -100,14 +100,21 @@ export function summarizeSnapshot(snapshot,id,countTokens=tokens){
     notes:['展示最近一次已记录请求开始前的保留历史；新生成的内容会在后续请求快照中出现。','其他／未分项是输入总量减去文本估算，包含推理、图片、工具定义、格式及估算误差，并非实测的思维链大小。','明文压缩摘要并入文本，只计一次；不透明压缩项目已合并到其他。','工具次数按模型可见的外层调用计数；消息数与其附带图片数不能直接相加。']};
 }
 // Only scalar configuration and numeric usage leave the reader; never message bodies.
-export function buildTimeline(events,id,countTokens=tokens){
+export function buildTimeline(events,id,countTokens=tokens,inheritedLength=0){
   const points=[],timelineEvents=[],seen=new Set(),timings=new Map(),inputIds=new Set(),compactionIds=new Set(),compressionResponses=new Set(),progressedTurns=new Set(),inputTurns=new Set();
   let config={},pending=[],pendingConfig=null,window=null,previousCache=null,segment=0,position=0,currentTurn=null,inputBoundaries=[],cacheSegment=0,inputSegment=0;
   const markCompression=point=>{point.eventType='compaction';point.kind='压缩响应';};
   const scalar=(value)=>typeof value==='string'||typeof value==='number'?value:null;
   const number=value=>Number.isSafeInteger(value)&&value>=0?value:null;
-  for(const e of events){
-    if(e.originThreadId!==id)continue;
+  let branchPending=false;
+  for(const [ordinal,e] of events.entries()){
+    const inherited=ordinal<inheritedLength;
+    if(!inherited&&e.originThreadId!==id)continue;
+    if(inheritedLength&&e.type==='session_meta'){
+      if(e.payload?.history_base&&ordinal>0&&e.originThreadId!==events[ordinal-1].originThreadId)branchPending=true;
+      // A fork can end mid-turn. Never carry pending timings into its child.
+      pending=[];pendingConfig=null;inputBoundaries=[];timings.clear();currentTurn=null;segment++;
+    }
     const p=e.payload??{};
     if(e.type==='turn_context'){
       currentTurn=p.turn_id??currentTurn;
@@ -173,7 +180,7 @@ export function buildTimeline(events,id,countTokens=tokens){
     const preGenerationGapMs=inputBoundary!=null?first.start-inputBoundary:null;
     const recordToCompletionMs=inputBoundary!=null?end-inputBoundary:null;
     const final=pending.some(x=>x.phase==='final'||x.phase==='final_answer');
-    const point={id:key,index:points.length+1,position:++position,eventType:final?'final':'intermediate',timestamp:e.timestamp,turnId:p.turn_id??null,
+    const point={...(branchPending?{branchChanged:true}:{}),...(inherited?{inherited:true}:{}),id:key,index:points.length+1,position:++position,eventType:final?'final':'intermediate',timestamp:e.timestamp,turnId:p.turn_id??null,
       kind:final?'最终回复':pending.length?'中间响应':'未关联响应',
       inputTokens:input,outputTokens:output,reasoningTokens:number(usage.reasoning_output_tokens),
       cachedInputTokens:cached,cacheStatus,cacheSegment,inputSegment,cacheWriteTokens:number(usage.cache_write_input_tokens),
@@ -182,13 +189,21 @@ export function buildTimeline(events,id,countTokens=tokens){
       durationMs:duration,preGenerationGapMs,recordToCompletionMs,tokensPerSecond:rate,timingKind:rate!=null?'observed_generation':'unavailable',
       segment,config:pendingConfig??{...config,contextWindow:window}};
     if(compressionResponses.has(key))markCompression(point);
+    branchPending=false;
     points.push(point);if(p.turn_id)progressedTurns.add(p.turn_id);previousCache=cached;pending=[];pendingConfig=null;inputBoundaries=[];timings.clear();if(rate==null)segment++;
   }
   return {responses:points,timelineEvents};
 }
 export function responseTimeline(events,id){return buildTimeline(events,id).responses;}
 export function analyzeEvents(events,id,prices,pricingMode){
-  const timeline=buildTimeline(events,id),cost=estimateConversation(timeline.responses,prices,pricingMode);
+  // Speed probes and totals remain local to the selected branch.
+  const timeline=buildTimeline(events,id,tokens,events.inheritedLength);
+  const inherited=timeline.responses.filter(r=>r.inherited);
+  if(inherited.length){
+    estimateConversation(inherited,prices,pricingMode);
+    timeline.inheritedResponses=inherited.length;
+  }
+  const cost=estimateConversation(inherited.length?timeline.responses.slice(inherited.length):timeline.responses,prices,pricingMode);
   return {...summarizeSnapshot(selectRequestSnapshot(events,id),id),...timeline,cost};
 }
 

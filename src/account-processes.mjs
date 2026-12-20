@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
 import {windowsProcesses} from './platform/windows-system.mjs';
+import {fileURLToPath} from 'node:url';
 import {settings,realBinary} from './paths.mjs';
 import {desktopInstallation} from './platform/index.mjs';
 
@@ -16,9 +17,25 @@ export function accountDesktopExecutable({platform=process.platform,configured=s
   return null;
 }
 
+const inventory=fileURLToPath(new URL('../windows/native/account-processes.exe',import.meta.url));
+export function windowsAccountProcesses({run=spawnSync,fallback=windowsProcesses}={}){
+  // Require a complete snapshot. Older packages and failed probes use CIM.
+  const result=run(inventory,[],{encoding:'utf8',timeout:3000,windowsHide:true});
+  if(result.error||result.status!==0)return fallback();
+  const lines=result.stdout.trimEnd().split(/\r?\n/);
+  if(lines.pop()!=='END')return fallback();
+  const processes=[];
+  for(const line of lines){
+    const match=/^([1-9]\d*)\t(.+)$/.exec(line);
+    if(!match||!Number.isSafeInteger(Number(match[1]))||!path.win32.isAbsolute(match[2]))return fallback();
+    processes.push({pid:Number(match[1]),executable:match[2]});
+  }
+  return processes;
+}
+
 export function accountProcesses({platform=process.platform,list}={}){
   let processes=list?.();
-  if(!list){if(platform==='win32')processes=windowsProcesses();else{const result=spawnSync('/bin/ps',['-axo','pid=,stat=,comm='],{encoding:'utf8',timeout:5000});if(result.status===0)processes=result.stdout.split('\n').map(line=>{const match=line.trim().match(/^(\d+)\s+(\S+)\s+(.+)$/);return match?{pid:Number(match[1]),state:match[2],executable:match[3]}:null;}).filter(Boolean);}}
+  if(!list){if(platform==='win32')processes=windowsAccountProcesses();else{const result=spawnSync('/bin/ps',['-axo','pid=,stat=,comm='],{encoding:'utf8',timeout:5000});if(result.status===0)processes=result.stdout.split('\n').map(line=>{const match=line.trim().match(/^(\d+)\s+(\S+)\s+(.+)$/);return match?{pid:Number(match[1]),state:match[2],executable:match[3]}:null;}).filter(Boolean);}}
   if(!Array.isArray(processes))throw Error('无法检查 Codex 进程，请稍后重试');
   return processes.filter(p=>Number.isSafeInteger(p.pid)&&p.pid>0&&p.pid!==process.pid&&!/^Z/.test(p.state||'')&&/(?:^|[\\/])(?:codex|codex-context|chatgpt)(?:\.exe)?$/i.test(p.executable||''));
 }

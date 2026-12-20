@@ -1,9 +1,10 @@
+import {accountAliases} from './analytics/response-account.mjs';
 import {createCatalogCheck,refreshCatalog} from './codex-models.mjs';
 import {createModelRestart} from './model-restart.mjs';
 import {hotChatIds,HOT_CHAT_LIMIT} from './core/hot-chats.mjs';
 import {CodexRestore} from './codex-restore.mjs';
 import {CodexPowerProtection} from './codex-power-protection.mjs';
-import {createInterruptedChats} from './interrupted-chats.mjs';
+import {createInterruptedChats,recoveryTarget,quotaRecovered,blockedRecovery} from './interrupted-chats.mjs';
 import {createQuotaReserve,createReserveLogin,reserveMessage} from './quota-reserve.mjs';
 import {createPassiveQuotaStore} from './passive-quota-store.mjs';
 import {sidebarQuotaState} from './quota-display.mjs';
@@ -128,7 +129,16 @@ export async function startDaemon() {
   const operations=createContextOperations({load:()=>readJSON(path.join(root,'context-operations.json'),[]),save:values=>atomicJSON(path.join(root,'context-operations.json'),values)});
   const quotaAnalytics=createQuotaAnalyticsService();
   const passiveQuota=createPassiveQuotaStore({home:root});
-  const quota=createQuotaManager({read:()=>passiveQuota.read(),home:root,isConnected:at=>[...bridges.values()].some(b=>b.quotaObservedAt===at),onObservation:async observation=>{const scope=await quotaAnalytics.record(observation);await cloudSync.command({action:'status'}).catch(()=>{});return scope;}});
+  const quota=createQuotaManager({read:()=>passiveQuota.read(),home:root,isConnected:at=>[...bridges.values()].some(b=>b.quotaObservedAt===at),onObservation:async observation=>{
+    const current=accountSwitcher.quotaProfiles().current;
+    const account=observation.account;
+    if(current?.email&&current.email.toLowerCase()===account?.email?.toLowerCase()){
+      observation.account={...account,subscriptionExpiresAt:current.subscriptionExpiresAt};
+    }
+    const scope=await quotaAnalytics.record(observation);
+    await cloudSync.command({action:'status'}).catch(()=>{});
+    return scope;
+  }});
   let creditsProtection=null;
   const activationFile=path.join(root,'quota-activation.json');
   const quotaActivation=createQuotaActivation({load:()=>{try{return readJSON(activationFile,{});}catch{return {};}},save:value=>atomicJSON(activationFile,value),quota,probe:async options=>{if(reserve.state().blocked)throw Error(reserveMessage);return runQuotaProbe(options);},protection:()=>creditsProtection?.state()??null,recommend:()=>quotaAnalytics.activationRecommendation()});
@@ -139,7 +149,7 @@ export async function startDaemon() {
   const interruptedFile=path.join(root,'interrupted-chats.json');
   const interrupted=createInterruptedChats({
     load:()=>readJSON(interruptedFile,[]),save:rows=>atomicJSON(interruptedFile,rows),
-    resume:async(item,executionId,login)=>{
+    resume:async(item,executionId,login,automatic)=>{
       const {id,turnId}=item;
       const policy=reserve.state();
       if(!login||login!==policy.login||accountTransition||queueAccountAuto.state().busy||codexRestore.active)throw Error('请等待当前账号确认后重试');
@@ -148,18 +158,39 @@ export async function startDaemon() {
       const windows=policy.periods.filter(p=>p.known);
       if(!windows.length)throw Error('额度尚未确认，请等待 Codex 同步');
       if(credits.stopOnCreditsEnabled&&(credits.creditsTrigger==='either'?windows.some(w=>w.remaining===0):windows.every(w=>w.remaining===0)))throw Error('已达到 Credits 保护条件');
-      if(!queueSupported(id)||!bridges.get(queuePeers(id)[0])?.resumeInterrupted)throw Error('请启动或重启 Codex 后继续');
+      if(!queueSupported(id)||!bridges.get(queuePeers(id)[0])?.resumeInterrupted||item.added&&!bridges.get(queuePeers(id)[0])?.continuationAnchor)throw Error('请启动或重启 Codex 后继续');
       const release=await taskQueues.suspend();
       try{
-        await taskQueues.resumeInterrupted(item,executionId,()=>queueCall(id,'resume-interrupted',{turnId,executionId}));
+        if(automatic&&(!quotaRecovered(item.recovery,recoveryPolicy(reserve.state()))||!readyToResume(item)))throw Error('请检查聊天后重试');
+        await taskQueues.resumeInterrupted(item,executionId,()=>queueCall(id,'resume-interrupted',{turnId,executionId,usageLimit:item.usageLimit===true,added:item.added===true}));
       }finally{release();}
     }
   });
   const reserveState=ids=>({...reserve.state(ids),interrupted:interrupted.list()});
-  const watchInterrupted=id=>interrupted.watch(store.data.threads[id]);
+  const watchInterrupted=id=>interrupted.watch(store.data.threads[id],recoveryTarget(reserve.state()));
+  function matchesReading(bridge,reading){
+    const identity=reading?.account?.email||reading?.account?.id;
+    if(!identity||!reading.observedAt)return false;
+    if(bridge.quotaIdentity===identity&&bridge.quotaObservedAt===reading.observedAt)return true;
+    // The verified switch already read quota. The new desktop may only read its identity.
+    return reading.afterSwitch&&!!bridge.accountEmail&&bridge.accountEmail===reading.account.email?.toLowerCase();
+  }
+  function recoveryPolicy(policy){
+    const reading=reserveLogin.read();
+    const verifiedSwitch=[...bridges.values()].some(b=>matchesReading(b,reading));
+    return {...policy,verifiedSwitch};
+  }
+  function readyToResume(item){
+    if(accountTransition||queueAccountAuto?.state().busy||codexRestore.active||creditsProtection?.state().busy||!queueSupported(item.id))return false;
+    const bridge=bridges.get(queuePeers(item.id)[0]),reading=reserveLogin.read();
+    return bridge?.resumeInterrupted&&(!item.added||bridge.continuationAnchor)&&matchesReading(bridge,reading)&&
+      reading.observedAt>item.at&&Date.now()-reading.observedAt<(reading.afterSwitch?120000:30000)&&
+      !['active','inProgress'].includes(store.data.threads[item.id]?.status);
+  }
   const reserveStops=new WeakMap();
   function enforceReserve(){
     const policy=reserve.state();
+    if(policy.autoResume)void interrupted.recover(recoveryPolicy(policy),readyToResume).catch(()=>{});
     if(accountTransition||queueAccountAuto?.state().busy||!policy.blocked||!policy.reached||!policy.stopRunning)return;
     const reading=reserveLogin.read();
     const identity=reading.account.email||reading.account.id;
@@ -179,9 +210,17 @@ export async function startDaemon() {
   // Keep empty installations lazy. Hydrate saved account filters before
   // warming numeric history in the existing worker, off the UI path.
   if (fs.existsSync(path.join(root,'quota-history.sqlite'))) {
-    void cloudSync.command({action:'status'}).then(() => {
+    void cloudSync.command({action:'status'}).then(async () => {
+      await quotaAnalytics.rememberPlans(annualDirectory());
       if (root === defaultRoot()) return quotaAnalytics.warm();
     }).catch(()=>{});
+  }
+  function annualDirectory(){
+    const login=accountSwitcher.quotaProfiles(),profiles=[login.current,...login.profiles].filter(Boolean);
+    return cloudSync.state().accounts.map(a=>{
+      const profile=profiles.find(p=>p.email&&p.email.toLowerCase()===a.label?.toLowerCase());
+      return {id:a.id,group:a.group,plan:profile?.plan,at:Date.now(),expiresAt:profile?.subscriptionExpiresAt};
+    });
   }
   function observedAccountQuota(value){
     const {accounts:profiles,deviceList}=cloudSync.state(),result=new Map();
@@ -209,7 +248,7 @@ export async function startDaemon() {
   function queueSupported(id){const peers=queuePeers(id);return peers.length===1&&supportsTaskQueues(bridges.get(peers[0]));}
   function queueRestartRequired(id){const peers=(owners.get(id)||[]).length?owners.get(id):[...bridges.keys()];return peers.length===1&&!supportsTaskQueues(bridges.get(peers[0]));}
   const queueCall=(id,op,params)=>{const peers=queuePeers(id);if(peers.length!==1)throw Error('需要唯一的已接入运行时');if(!queueSupported(id))throw Error(QUEUE_RUNTIME_RESTART);return peers[0].call(op,{id,...params},30000);};
-  const taskQueues=createTaskQueues({creditsConfig:()=>quotaActivation.state().config,load:()=>{try{return readJSON(queueFile,{});}catch{return {};}},save:value=>atomicJSON(queueFile,value),quota,thread:id=>{if(!Object.hasOwn(store.data.threads,id))store.refreshMetadata(false,[id]);return Object.hasOwn(store.data.threads,id)?{...store.publicThread(id,owners),taskQueueSupported:queueSupported(id),taskQueueRestartRequired:queueRestartRequired(id),queueCanLoad:!(owners.get(id)||[]).length&&queueSupported(id)}:null;},prepare:id=>queueCall(id,'queue-prepare',{}),canDispatch:id=>reserve.blocked(id)?reserveMessage:operations.pending(id).some(o=>o.kind==='compact')?'等待已确认的上下文整理':!creditsProtection?.state().busy&&(queueAccountAuto?.dispatchAllowed()??true),operation:(chatId,operationId)=>operations.get(operationId,chatId),canSwitchAccounts:()=>queueAccountAuto?.state().enabled===true,start:(id,task)=>queueCall(id,'queue-start',{task}),interrupt:(id,executionId)=>{watchInterrupted(id);return queueCall(id,'queue-interrupt',{executionId});},inhibit:createQueueSleepInhibitor()});
+  const taskQueues=createTaskQueues({creditsConfig:()=>quotaActivation.state().config,load:()=>{try{return readJSON(queueFile,{});}catch{return {};}},save:value=>atomicJSON(queueFile,value),quota,thread:id=>{if(!Object.hasOwn(store.data.threads,id))store.refreshMetadata(false,[id]);return Object.hasOwn(store.data.threads,id)?{...store.publicThread(id,owners),taskQueueSupported:queueSupported(id),taskQueueRestartRequired:queueRestartRequired(id),queueCanLoad:!(owners.get(id)||[]).length&&queueSupported(id)}:null;},prepare:id=>queueCall(id,'queue-prepare',{}),canDispatch:id=>reserve.blocked(id)?reserveMessage:operations.pending(id).some(o=>o.kind==='compact')?'等待已确认的上下文整理':!creditsProtection?.state().busy&&(queueAccountAuto?.dispatchAllowed()??true),operation:(chatId,operationId)=>operations.get(operationId,chatId),canSwitchAccounts:()=>queueAccountAuto?.state().enabled===true,start:(id,task)=>queueCall(id,'queue-start',{task}),interrupt:(id,executionId,windows)=>{interrupted.watch(store.data.threads[id],windows?recoveryTarget(reserve.state(),windows):null);return queueCall(id,'queue-interrupt',{executionId});},inhibit:createQueueSleepInhibitor()});
   const creditsFile=path.join(root,'credits-protection.json');
   creditsProtection=createCreditsProtection({load:()=>readJSON(creditsFile,{}),save:value=>atomicJSON(creditsFile,value),quota,config:()=>quotaActivation.state().config,
     stop:({scope})=>stopForCredits({queues:taskQueues,quota,bridges,watchInterrupted},scope)});
@@ -229,7 +268,11 @@ export async function startDaemon() {
     return automaticAccountProcesses({bridges:[...bridges.values()]});
   }
   const accountSwitcher=createAccountSwitcher({home:root,codexHome,openDesktop:launchDesktop,
-    onSwitched:(profile,observation)=>{
+    onSwitched:(profile,observation,account)=>{
+      // Establish the new account/plan boundary before reopening the desktop,
+      // even when the optional rate-limit request timed out.
+      void quotaAnalytics.record({account:{...account,subscriptionExpiresAt:profile.subscriptionExpiresAt},
+        buckets:[],at:observation?.observedAt??Date.now()}).catch(()=>{});
       quota.invalidate();
       reserveLogin.bind(profile,observation,true);
     },
@@ -429,14 +472,20 @@ export async function startDaemon() {
       }catch(error){store.data.policies=oldPolicies;store.data.newChatDefaults=oldDefaults;store.data.extensionRestore=oldRestore;extension.setEnabled(previous);throw error;}
       return extensionState();
     }
-    if(op==='registerBridge'){const first=bridges.size===0;const entry={ids:new Set(),resumeInterrupted:p.resumeInterrupted===true,modelListVersion:p.modelListVersion===1?1:null,pid:p.pid,reasoningBudgetVersion:p.reasoningBudgetVersion===1?1:null,contextScheduleVersion:p.contextScheduleVersion===1?1:null,contextOperationsVersion:p.contextOperationsVersion===1?1:null,creditsStopVersion:p.creditsStopVersion===1?1:null,nativePid:Number.isSafeInteger(p.nativePid)&&p.nativePid>0?p.nativePid:null,accountSwitchVersion:p.accountSwitchVersion===1?1:null,compensationVersion:[1,2,3].includes(p.compensationVersion)?p.compensationVersion:null,taskQueueVersion:p.taskQueueVersion==null?null:p.taskQueueVersion===4?4:0,version:typeof p.version==='string'?p.version:null,runtimeFixId:typeof p.runtimeFixId==='string'?p.runtimeFixId:null,contextCeiling:p.contextCeiling===CONTEXT_CEILING_VERSION?CONTEXT_CEILING_VERSION:null,contextCatalogRevision:p.contextCatalogRevision===2?2:null,newChatDefaultsVersion:[1,2].includes(p.newChatDefaultsVersion)?p.newChatDefaultsVersion:null};bridges.set(peer,entry);if(first)ensureMenuBarEntry();peer.socket.on('close',()=>{bridges.delete(peer);rebuildOwners();for(const id of entry.ids){if(!owners.has(id)&&store.data.threads[id])Object.assign(store.data.threads[id],{freshUsage:false,usageFresh:false,phase:'disconnected',message:'连接已断开；显示的是上次观测值。'});for(const o of operations.pending(id))if(o.kind==='compact')operations.transition(o.id,id,{state:o.state==='waiting_for_idle'?'cancelled':'outcome_unknown',reason:'connection_closed'});taskQueues.cancelSchedules(id,'connection_closed');}store.save();});return {ok:true};}
+    if(op==='registerBridge'){const first=bridges.size===0;const entry={ids:new Set(),continuationAnchor:p.continuationAnchor===true,interruptSelected:p.interruptSelected===true,resumeInterrupted:p.resumeInterrupted===true,modelListVersion:p.modelListVersion===1?1:null,pid:p.pid,reasoningBudgetVersion:p.reasoningBudgetVersion===1?1:null,contextScheduleVersion:p.contextScheduleVersion===1?1:null,contextOperationsVersion:p.contextOperationsVersion===1?1:null,creditsStopVersion:p.creditsStopVersion===1?1:null,nativePid:Number.isSafeInteger(p.nativePid)&&p.nativePid>0?p.nativePid:null,accountSwitchVersion:p.accountSwitchVersion===1?1:null,compensationVersion:[1,2,3].includes(p.compensationVersion)?p.compensationVersion:null,taskQueueVersion:p.taskQueueVersion==null?null:p.taskQueueVersion===4?4:0,version:typeof p.version==='string'?p.version:null,runtimeFixId:typeof p.runtimeFixId==='string'?p.runtimeFixId:null,contextCeiling:p.contextCeiling===CONTEXT_CEILING_VERSION?CONTEXT_CEILING_VERSION:null,contextCatalogRevision:p.contextCatalogRevision===2?2:null,newChatDefaultsVersion:[1,2].includes(p.newChatDefaultsVersion)?p.newChatDefaultsVersion:null};bridges.set(peer,entry);if(first)ensureMenuBarEntry();peer.socket.on('close',()=>{bridges.delete(peer);rebuildOwners();for(const id of entry.ids){if(!owners.has(id)&&store.data.threads[id])Object.assign(store.data.threads[id],{freshUsage:false,usageFresh:false,phase:'disconnected',message:'连接已断开；显示的是上次观测值。'});for(const o of operations.pending(id))if(o.kind==='compact')operations.transition(o.id,id,{state:o.state==='waiting_for_idle'?'cancelled':'outcome_unknown',reason:'connection_closed'});taskQueues.cancelSchedules(id,'connection_closed');}store.save();});return {ok:true};}
     if(op==='updateContextOperation'){
       if(!bridges.get(peer)?.ids.has(p.id))throw contextError('AUTH_FAILED','This runtime does not own the chat.');
       const operation=operations.get(p.operationId,p.id);if(operation.kind!=='compact'||operation.state!=='executing')return {ignored:true};
       if(!['completed','failed','outcome_unknown'].includes(p.state))throw contextError('INVALID_ARGUMENT','Invalid completion state.');
       return operations.transition(operation.id,p.id,{state:p.state,reason:typeof p.reason==='string'?p.reason.slice(0,500):null});
     }
-    if(op==='observeQuota'){if(!bridges.has(peer))throw Error('未注册运行时连接');if(!accountTransition&&!queueAccountAuto?.state().busy){reserveLogin.bind(accountSwitcher.quotaProfiles().current);if(p.invalidated===true){bridges.get(peer).quotaIdentity=null;reserveLogin.invalidate();quota.invalidate({keepDisplay:true});}else if(reserveLogin.observe(p)){bridges.get(peer).quotaObservedAt=p.observedAt;bridges.get(peer).quotaIdentity=p.account.email||p.account.id;await quota.sync();}}return {ok:true};}
+    if(op==='runtime-account'){
+      const b=bridges.get(peer);
+      if(!b)throw Error('未注册运行时连接');
+      b.accountEmail=typeof p.email==='string'?p.email.toLowerCase():null;
+      return {ok:true};
+    }
+    if(op==='observeQuota'){if(!bridges.has(peer))throw Error('未注册运行时连接');if(!accountTransition&&!queueAccountAuto?.state().busy){reserveLogin.bind(accountSwitcher.quotaProfiles().current);if(p.invalidated===true){bridges.get(peer).accountEmail=null;bridges.get(peer).quotaIdentity=null;reserveLogin.invalidate();quota.invalidate({keepDisplay:true});}else if(reserveLogin.observe(p)){bridges.get(peer).quotaObservedAt=p.observedAt;bridges.get(peer).quotaIdentity=p.account.email||p.account.id;await quota.sync();}}return {ok:true};}
     if(op==='localUsage'){if(!bridges.get(peer)?.ids.has(p.id))throw Error('此连接尚未加载聊天');return contextStatistics.observation(p.id);}
     if(op==='updateThread') {
       const b=bridges.get(peer);if(!b)throw new Error('未注册运行时连接');
@@ -444,7 +493,7 @@ export async function startDaemon() {
       const previousPolicy=JSON.stringify(store.data.policies[p.id]??null);
       const hadOwner=b.ids.has(p.id);
       b.ids.add(p.id);rebuildOwners();
-      const allowed=['id','name','cwd','model','effort','status','ephemeral','canAcceptDirectInput','observedWindow','expectedWindow','configuredWindow','usageObservedAt','usageInvalidatedAt','loadedCompactionThreshold','lastUsage','freshUsage','usageFresh','phase','message','turnId','revision','observedAt','forkedFromId','threadSource','automaticTask','compensation','appliedBudget','lastTurnStatus','contextEpoch','lastCompletedTurnId','inputEpoch'];
+      const allowed=['id','name','cwd','model','effort','status','ephemeral','canAcceptDirectInput','observedWindow','expectedWindow','configuredWindow','usageObservedAt','usageInvalidatedAt','loadedCompactionThreshold','lastUsage','freshUsage','usageFresh','phase','message','turnId','revision','observedAt','forkedFromId','threadSource','automaticTask','compensation','appliedBudget','lastTurnStatus','usageLimitTurnId','contextEpoch','lastCompletedTurnId','inputEpoch'];
       const clean=Object.fromEntries(allowed.filter(k=>Object.hasOwn(p,k)).map(k=>[k,p[k]]));
       if(!Object.hasOwn(clean,'usageFresh'))clean.usageFresh=clean.freshUsage===true;
       if(clean.threadSource!=null&&typeof clean.threadSource!=='string')delete clean.threadSource;
@@ -453,6 +502,7 @@ export async function startDaemon() {
         const inherited=inheritedForkPolicy(p.forkPolicy,p.forkedFromId);
         if(inherited)store.data.policies[p.id]={...inherited,updatedAt:Date.now()};
       }
+      const newLimit=clean.usageLimitTurnId&&clean.usageLimitTurnId!==store.data.threads[p.id]?.usageLimitTurnId;
       const activity=mergeActivity(store.data.threads[p.id],p,{allowLegacyTransition:hadOwner});
       store.data.threads[p.id]={...store.data.threads[p.id],...clean,...activity,observedAt:Date.now()};
       if(bridgeReady(b)&&store.data.policies[p.id])store.data.policies[p.id]=policyForModel(store.data.policies[p.id],modelFor(p.id,clean.model));
@@ -461,7 +511,10 @@ export async function startDaemon() {
       store.refreshMetadata(false,[p.id]);const inherited=store.inheritDiscoveredForks();
       if(!Object.hasOwn(store.data.policies,p.id)&&p.newChatPolicy&&b.newChatDefaultsVersion!=null&&!p.ephemeral&&p.canAcceptDirectInput!==false&&!store.data.threads[p.id].forkedFromId){store.data.policies[p.id]={...persistedNewChatPolicy(p.newChatPolicy,runtimeModel(p.id,clean.model,b.contextCeiling===CONTEXT_CEILING_VERSION)),updatedAt:Date.now()};}
       const thread=store.data.threads[p.id];
-      interrupted.observe(clean);
+      interrupted.observe(clean,newLimit?reserve.state():null);
+      if(p.blockedSend?.anchor&&typeof p.blockedSend.anchor==='string'&&p.blockedSend.anchor.length<=180){
+        interrupted.add({...thread,name:store.metadata.get(p.id)?.name||thread.name},p.blockedSend.anchor,blockedRecovery(reserve.state(),p.blockedSend.native===true));
+      }
       const budgetModel=runtimeModel(p.id,clean.model,b.contextCeiling===CONTEXT_CEILING_VERSION,{exact:true});
       if(!p.ephemeral&&p.canAcceptDirectInput!==false&&!thread.forkedFromId&&b.newChatDefaultsVersion!=null&&p.newChatBudgetPending&&thread.newChatBudgetPending==null)thread.newChatBudgetPending=p.newChatBudgetPending;
       if(thread.newChatBudgetPending&&Number.isSafeInteger(thread.lastUsage?.totalTokens)&&bridgeReady(b)&&newChatDefaultLimits(budgetModel)&&!store.data.policies[p.id]){
@@ -575,6 +628,27 @@ export async function startDaemon() {
       else if(operation==='codex-backups'){if(accountTransition||queueAccountAuto.state().busy)throw Error('请等待账号切换完成');if(powerProtection.busy&&params.action!=='list')throw Error('正在备份，请稍后重试');if(params.action==='capture'){if(codexRestore.active)throw Error('请先完成或取消恢复');const result=await powerProtection.tick();if(result?.errors?.length)throw Error(result.errors[0].error||'备份失败');answer=codexRestore.list();}else answer=await codexRestore.command(params);}
       else if(operation==='cloud-sync')answer=await cloudSync.command(params);
       else if(operation==='task-queue'){if(params.action==='account-switch'){queueAccountAuto.configure(params.enabled);}else{if(params.action==='enable'&&params.enabled&&typeof params.id==='string'&&Object.hasOwn(store.data.threads,params.id)&&!(owners.get(params.id)||[]).length&&queueSupported(params.id))await queueCall(params.id,'queue-prepare',{});taskQueues.command(params);}answer=taskQueueState();}
+      else if(operation==='quota-activation'&&params.action==='add-interrupted'){
+        const {id}=params;
+        if(typeof id!=='string'||!Object.hasOwn(store.data.threads,id)&&!store.metadata.has(id))throw Error('请选择聊天');
+        const chat=store.publicThread(id,owners);
+        if(chat.ephemeral||chat.canAcceptDirectInput===false||chat.ambiguous)throw Error('聊天不支持直接输入');
+        const bridge=bridges.get(queuePeers(id)[0]);
+        let anchor=chat.turnId||chat.lastCompletedTurnId;
+        if(bridge?.continuationAnchor&&queueSupported(id))anchor=await queueCall(id,'continuation-anchor',{}).catch(()=>anchor);
+        if(!anchor)throw Error('请启动或重启 Codex 后继续');
+        interrupted.add(chat,anchor);
+        answer=reserveState(Object.keys(store.data.threads));
+      }
+      else if(operation==='quota-activation'&&params.action==='interrupt-selected'){
+        const {id,turnId}=params,peers=owners.get(id);
+        const chat=store.data.threads[id];
+        if(!turnId||chat?.turnId!==turnId||!['active','inProgress'].includes(chat.status)||chat.ephemeral||chat.canAcceptDirectInput===false)throw Error('聊天轮次已变化，请刷新后重试');
+        if(peers?.length!==1||!bridges.get(peers[0])?.interruptSelected)throw Error('请启动或重启 Codex 后继续');
+        interrupted.watch(chat);
+        await peers[0].call('interrupt-selected',{id,turnId},15000);
+        answer=reserveState(Object.keys(store.data.threads));
+      }
       else if(operation==='quota-activation'&&params.action==='interrupted'){
         if(!Array.isArray(params.items)||!params.items.length||typeof params.dismiss!=='boolean')throw Error('请选择中断的聊天');
         void interrupted.command(params).catch(()=>{});
@@ -584,6 +658,19 @@ export async function startDaemon() {
       else if(operation==='quota-activation'){answer=quotaActivation.command(params);void quotaActivation.tick().catch(()=>{});}
       else if(operation==='quota-refresh'){await quota.refresh(true);answer=accountQuotaState(true);}
       else if(operation==='quota-credit-baseline')answer=quota.resetCredits(params.id,params.legacy??null);
+      else if(operation==='quota-analytics' && params.annual===true){
+        const ids=params.accountIds;
+        if(ids!=null&&(!Array.isArray(ids)||!ids.length||ids.length>500||ids.some(id=>typeof id!=='string'||id.length>100)))throw Error('Invalid annual accounts');
+        const profiles=annualDirectory();
+        answer=await quotaAnalytics.report({annual:true,accountIds:ids,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,directory:profiles,changes:params.changes});
+        const directory=cloudSync.state().accounts;
+        for(const account of answer.accounts){
+          const match=directory.find(p=>p.id===account.id||p.group===account.id||p.scopes?.includes(account.id));
+          if(!match)continue;
+          account.label=match.customName||match.label;
+          account.plan=profiles.find(p=>p.id===match.id)?.plan;
+        }
+      }
       else if(operation==='quota-analytics'){
         if(params.days!=null&&![28,56,84].includes(params.days))throw Error('Invalid quota history range');
         if(params.scope!=null&&(typeof params.scope!=='string'||params.scope.length>80))throw Error('Invalid quota history scope');
@@ -618,6 +705,15 @@ export async function startDaemon() {
       else if(operation==='statistics'){
         if(!Object.hasOwn(store.data.threads,params.id))throw new Error('未找到所选聊天');
         answer=await contextStatistics(params.id,params.refresh===true);
+        if(answer.responses?.length&&fs.existsSync(path.join(root,'quota-history.sqlite'))){
+          // A busy history worker must not hold up the response chart.
+          let timer;
+          const estimates=await Promise.race([
+            quotaAnalytics.responseQuotas(answer.responses,params.refresh===true,accountAliases(cloudSync.state().accounts||[])).catch(()=>null),
+            new Promise(resolve=>{timer=setTimeout(()=>resolve(null),600);})
+          ]).finally(()=>clearTimeout(timer));
+          if(estimates?.some(q=>q.responseAccount||q.accountChanged||q.fiveQuotaPercent!=null||q.weeklyQuotaPercent!=null))answer={...answer,responses:answer.responses.map((r,i)=>({...r,...estimates[i]}))};
+        }
       }
       else if(operation==='context-reminders'){
         if(params.action==='defaults')answer=contextReminders.defaults();

@@ -131,7 +131,12 @@ function readHistoryOnce(home,id,cache){
       inherited=load(base.thread_id,base.end_byte_offset,[...seen,plainRolloutPath(file)]);
       if(inherited.length!==base.end_ordinal_exclusive)throw new Error('继承历史的字节与条目边界不一致');
     }
-    return [...inherited,...entry.events];
+    const combined=[...inherited,...entry.events];
+    // A new rollout can continue the same logical thread. Only an owner
+    // change starts a fork; earlier files of this thread remain its own.
+    const sameOwner=inherited.length&&inherited.at(-1).originThreadId===entry.events[0].originThreadId;
+    Object.defineProperty(combined,'inheritedLength',{value:sameOwner?inherited.inheritedLength:inherited.length});
+    return combined;
   }
   try {const events=load(id);Object.defineProperties(events,{revision:{value:JSON.stringify(dependencies)},sources:{value:sources}});return events;}
   finally {db.close();}

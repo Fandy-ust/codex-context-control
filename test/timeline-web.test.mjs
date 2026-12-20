@@ -25,3 +25,14 @@ test('trend tooltip shows unsmoothed USD per response only for fully priced bins
   assert.match(render(0.000001),/<\$0\.0001/);
   assert.doesNotMatch(render(),/chart-api-cost/);
 });
+
+test('fork trend keeps the branch boundary out of mixed averages within the chart limit',()=>{
+ for(const n of [5,143,240,1000])for(const prefix of [1,3,n-1]){
+  const responses=Array.from({length:n},(_,i)=>({id:String(i),position:i+1,index:i+1,inherited:i<prefix,costEstimate:{usd:i<prefix?1:5}}));
+  const data=timelineData(responses,[],{limit:4});
+  assert.ok(data.buckets.length<=4);
+  assert.equal(data.buckets.reduce((sum,b)=>sum+b.responses,0),n);
+  assert.ok(data.buckets.every(b=>[1,5].includes(b.costMeanUSD)));
+  assert.equal(data.buckets.find(b=>b.costMeanUSD===5).firstResponse,prefix+1);
+ }
+});

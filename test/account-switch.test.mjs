@@ -8,7 +8,7 @@ import {rendererAccountOwner} from '../src/account-project-state.mjs';
 import {createAccountSwitcher,credentialProfile,fileStoreConfig} from '../src/account-switch.mjs';
 import {accountSwitchView} from '../desktop/renderer/account-switch.mjs';
 import {accountVault} from '../src/account-vault.mjs';
-import {accountDesktopExecutable,openAccountDesktop,windowsStoreAppId,accountProcessBlocker,accountProcesses,automaticAccountProcesses,stopAccountProcesses} from '../src/account-processes.mjs';
+import {windowsAccountProcesses,accountDesktopExecutable,openAccountDesktop,windowsStoreAppId,accountProcessBlocker,accountProcesses,automaticAccountProcesses,stopAccountProcesses} from '../src/account-processes.mjs';
 import {accountTaskBlockers} from '../src/core/account-switch-blockers.mjs';
 import {allowedLoginNavigation} from '../src/core/account-login-navigation.mjs';
 
@@ -341,8 +341,8 @@ test('switch reuses one verified session for quota, commits before opening and t
  let calls=0,fail=false;
  const events=[];
  const f=fixture(t,{
-  session:({home})=>({read:async()=>info(JSON.parse(fs.readFileSync(path.join(home,'auth.json')))),async rateLimits(){
-    calls++;if(fail)throw Error('offline');
+  session:({home})=>({read:async()=>info(JSON.parse(fs.readFileSync(path.join(home,'auth.json')))),async rateLimits(deadline){
+    assert.equal(deadline,2500);calls++;if(fail)throw Error('offline');
     return {rateLimits:{primary:{usedPercent:99,windowDurationMins:300,resetsAt:Math.floor(Date.now()/1000)+500}}};
   },close(){}}),
   onSwitched(profile,value){
@@ -355,4 +355,23 @@ test('switch reuses one verified session for quota, commits before opening and t
  const switchTo=v=>f.manager.command({action:'switch',id:credentialProfile(v,info(v)).id,confirmed:true});
  await switchTo(b);fail=true;await switchTo(a);
  assert.equal(calls,2);assert.deepEqual(events,[credentialProfile(b,info(b)).id,'opened','pending','opened']);
+});
+
+test('switch reads the vault once under the account lock',async t=>{
+  const f=fixture(t),second=auth('second'),get=f.vault.get;
+  f.setProfiles([second]);
+  let reads=0;
+  f.vault.get=()=>{assert.ok(fs.existsSync(path.join(f.home,'account-switch.lock')));reads++;return get();};
+  await f.manager.command({action:'switch',id:credentialProfile(second,info(second)).id,confirmed:true,force:true});
+  assert.equal(reads,1);
+  assert.equal(f.stored.profiles[credentialProfile(second,info(second)).id].auth.tokens.refresh_token,'new-rotated-secret');
+});
+
+test('Windows account inventory requires a complete native result or falls back to CIM',()=>{
+  const probe=(stdout,status=0)=>windowsAccountProcesses({run:()=>({status,stdout}),fallback:()=>null});
+  assert.deepEqual(probe('42\tC:\\应用 文件\\ChatGPT.exe\r\nEND\r\n'),[{pid:42,executable:'C:\\应用 文件\\ChatGPT.exe'}]);
+  assert.deepEqual(probe('END\r\n'),[]);
+  assert.equal(probe('42\tC:\\Codex.exe\r\n'),null);
+  assert.equal(probe('broken\r\nEND\r\n'),null);
+  assert.equal(probe('END\r\n',1),null);
 });

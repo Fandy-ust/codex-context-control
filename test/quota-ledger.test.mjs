@@ -3,12 +3,33 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import {zstdCompressSync} from 'node:zlib';
 import {QuotaLedger, projectQuota} from '../src/analytics/ledger.mjs';
 const now = Date.now();
 const event = (type, payload, at = now - 60000) => JSON.stringify({timestamp: new Date(at).toISOString(), type, payload}) + '\n';
 const usage = (id = 'response-a', thread = 'a') => event('token_usage_record', {response_id: id, thread_id: thread, usage: {input_tokens: 100, output_tokens: 20, cached_input_tokens: 80, reasoning_output_tokens: 10}});
 const limits = () => event('event_msg', {type: 'token_count', rate_limits: {limit_id: 'codex', primary: {used_percent: 20, window_minutes: 10080, resets_at: Math.floor(now / 1000) + 3600}}});
 function fixture() {const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-ledger-'));const home = path.join(dir, 'codex');fs.mkdirSync(home);const file = path.join(home, 'a.jsonl');return {dir, home, file, row: {id: 'a', rollout_path: file, cwd: path.join(dir, 'project'), name: 'Fixture'}, ledger: new QuotaLedger({file: path.join(dir, 'history.sqlite'), home, now: () => now})};}
+test('compressed annual history handles chunk boundaries, oversized lines and representation changes',()=>{
+ const f=fixture();
+ try{
+   const data=event('turn_context',{model:'Sol'})+event('response_item',{content:'a'.repeat(1200000)})+usage()+limits()+usage('b');
+   fs.writeFileSync(f.file+'.zst',zstdCompressSync(Buffer.from(data)));
+   const first=f.ledger.scan({rows:[f.row],budget:1});
+   assert.equal(first.unreadable,0);
+   assert.equal(first.pending,0);
+   assert.equal(f.ledger.read().requests.length,2);
+   assert.equal(f.ledger.read().requests[0].model,'Sol');
+   assert.equal(f.ledger.scan({rows:[f.row]}).bytesRead,0);
+   fs.writeFileSync(f.file,data+usage('third'));
+   f.ledger.scan({rows:[f.row]});
+   assert.equal(f.ledger.read().requests.length,3);
+   fs.unlinkSync(f.file);
+   fs.writeFileSync(f.file+'.zst','invalid');
+   assert.equal(f.ledger.scan({rows:[f.row]}).unreadable,1);
+   assert.equal(f.ledger.read().requests.length,3);
+ }finally{f.ledger.close();fs.rmSync(f.dir,{recursive:true,force:true});}
+});
 test('incremental scans persist offsets, deduplicate requests and retain only numeric observations', () => {
  const f = fixture();try {
  fs.writeFileSync(f.file, event('turn_context', {model: 'Sol'}) + event('response_item', {role: 'user', content: 'PRIVATE MESSAGE'}) + usage() + limits());

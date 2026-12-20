@@ -1,3 +1,70 @@
+## 0.28.54
+
+- Show masked accounts and historical plan tiers by response range in timeline details. Keep switch and fork markers on the chart. Mark generic Pro estimates explicitly.
+
+## 0.28.53
+
+- Label the souvenir ticket QR code in Chinese and English. Hover over it to see the GitHub project URL.
+
+## 0.28.52
+
+- Mark the first response on each fork and collapse unused event rows and legend entries.
+
+## 0.28.51
+
+- Continue fork trends from the verified parent prefix. Keep inherited API estimates out of branch totals.
+
+## 0.28.50
+
+- Mark the first response after an account change and restart cache smoothing there.
+
+## 0.28.49
+
+- Show independent 5hr and Weekly estimates in the response tooltip footer.
+
+## 0.28.48
+
+- Show estimated five-hour quota per response below the API price in the timeline.
+
+## 0.28.47
+
+- Speed up account switching with a native Windows process inventory and one vault read per switch on both platforms. Limit the optional quota lookup during manual switches to 2.5 seconds.
+
+## 0.28.46
+
+- List quota-blocked sends and allow manually adding the selected chat. Resume sends only “继续”. Reuse a verified quota reading after switching accounts.
+
+## 0.28.45
+
+- Preview hourly request counts at the tips of the annual clock and explore daily activity and rankings on hover. The souvenir ticket now shows the API cost estimate and a scannable project code.
+
+## 0.28.44
+
+- Compare model rankings by request count and total tokens side by side. Simplify the annual token summary.
+
+## 0.28.43
+
+- Track Codex usage-limit failures, resume after verified account changes with “继续”, and stop the selected turn from Quick tools.
+
+- Show chat and project podiums side by side, rank individual requests separately, and animate each annual report stop.
+- Retain local plan history per account and estimate subscription periods from usage when no manual costs were entered.
+
+## 0.28.42
+
+- Align the Windows chat API estimate with the right content edge of its card.
+
+## 0.28.41
+
+- Add an optional local switch to resume quota-interrupted chats when the original account has available quota again.
+
+## 0.28.40
+
+- Read compressed Codex history in annual reports and quota analytics without counting requests again when a chat is compressed or restored.
+
+## 0.28.39
+
+- Add a 16-page illustrated annual Codex report above Quick Tools on Windows and macOS. Compare accounts, projects, chat costs, cache hits and usage patterns, and keep yearly subscription costs locally.
+
 ## 0.28.38
 
 - Restore official price updates across pricing page formats and add a contextual refresh button to chat costs on Windows and macOS.

@@ -1,12 +1,14 @@
 const escapeText=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 export function interruptionList(r,t,settings=false){
  const rows=r.interrupted||[];
- if(!rows.length)return `<div class="interruptions empty-list"><div class="row between"><strong>${t('中断列表','Interrupted chats')} · 0</strong><span class="tiny muted">${t('暂无中断的聊天','No interrupted chats')}</span></div></div>`;
+ const label=t('额度恢复后自动继续','Auto-resume on reset');
+ const header=`<div class="row between"><strong>${t('中断列表','Interrupted chats')} · ${rows.length}</strong><label class="row tiny">${label}<input class="switch" type="checkbox" data-reserve="autoResume" aria-label="${label}" ${r.autoResume?'checked':''}></label></div>`;
+ if(!rows.length)return `<div class="interruptions empty-list">${header}</div>`;
  const eligible=rows.filter(row=>!row.busy);
  const controls=(items,label,dismiss=false)=>`<button type="button" class="small" data-interrupted="${escapeText(JSON.stringify(items.map(({id,turnId})=>({id,turnId}))))}" data-dismiss="${dismiss}" data-login="${r.login||''}" ${!items.length||!dismiss&&!r.login?'disabled':''}>${label}</button>`;
- return `<div class="interruptions"><div class="row between"><strong>${t('中断列表','Interrupted chats')} · ${rows.length}</strong>${controls(eligible,t('全部继续','Resume all'))}</div>
+ return `<div class="interruptions">${header}<div class="row between"><span class="tiny muted">${t('使用当前账号继续原聊天','Resume with current account')}</span>${controls(eligible,t('全部继续','Resume all'))}</div>
  <div class="interrupt-scroll">${rows.map(row=>`<div class="interrupt-item"><div class="row between"><span class="truncate" title="${escapeText(row.name)} · ${new Date(row.at).toLocaleString()}">${escapeText(row.name)}</span>${row.busy?`<span class="tiny muted">${t('正在继续…','Resuming…')}</span>`:controls([row],t('继续','Resume'))+controls([row],t('移除','Remove'),true)}</div>${row.error||settings?`<div class="tiny ${row.error?'error':'muted'}">${escapeText(row.error?t(row.error):new Date(row.at).toLocaleString())}</div>`:''}</div>`).join('')}</div>
- ${settings?`<span class="tiny muted">${t('使用当前账号在原聊天发送继续指令。移除仅清除本机记录。','Resume sends a continuation in the original chat with the current account. Remove only clears this local entry.')}</span>`:`<span class="tiny muted">${t('使用当前账号继续原聊天','Resume with current account')}</span>`}</div>`;
+ ${settings?`<span class="tiny muted">${t('使用当前账号在原聊天发送继续指令。移除仅清除本机记录。','Resume sends a continuation in the original chat with the current account. Remove only clears this local entry.')}</span>`:''}</div>`;
 }
 
 export function reservePanel(r,t,settings=false){
@@ -30,7 +32,7 @@ export function reservePanel(r,t,settings=false){
  ${settings||r.blocked||r.bypass?`<label class="row between tiny">${t('本账号临时放行','Bypass for this account')} ${r.bypass?new Date(r.until*1000).toLocaleString():''}${toggle('pause-current',r.bypass,t('本账号临时放行','Bypass for this account'),!r.login)}</label>`:''}${interruptionList(r,t,settings)}</section>`;
 }
 
-export function installReserveControls({root,mode,api,t,notify,read,update,render,visible}){
+export function installReserveControls({root,mode,api,t,notify,read,update,render,visible,current}){
  let panel,open=false,pending=Promise.resolve(),count=0,timer,last='';
  const main=mode==='main';
  if(main){
@@ -56,7 +58,10 @@ export function installReserveControls({root,mode,api,t,notify,read,update,rende
   panel.lastElementChild.title=title;panel.lastElementChild.setAttribute('aria-label',title);
   panel.classList.toggle('hit',r.reached&&!r.bypass);
   buttonCount(panel.lastElementChild,r.interrupted?.length);
-  const html='<div class="reserve-title">'+title+'</div>'+reservePanel(r,t);
+  const chat=current?.();
+  const enabled=chat?.connected&&chat.turnId&&['active','inProgress'].includes(chat.status)&&!chat.ephemeral&&chat.canAcceptDirectInput!==false;
+  const canAdd=chat&&!chat.ambiguous&&!chat.ephemeral&&chat.canAcceptDirectInput!==false&&!r.interrupted?.some(x=>x.id===chat.id);
+  const html=`<div class="reserve-title row between">${title}<div class="row"><button class="small" type="button" data-add-interrupted="${escapeText(chat?.id??'')}" ${canAdd?'':'disabled'}>${t('加入中断列表','Add to list')}</button><button class="small" type="button" data-interrupt-selected="${escapeText(chat?.id??'')}" data-turn="${escapeText(chat?.turnId??'')}" ${enabled?'':'disabled'}>■ ${t('中断当前聊天','Stop chat')}</button></div></div>`+reservePanel(r,t);
   if(last!==html&&!editing()){panel.firstElementChild.innerHTML=html;last=html;}
  }
  function editing(){return !!document.activeElement?.closest('.reserve-panel')||!!count;}
@@ -72,6 +77,26 @@ export function installReserveControls({root,mode,api,t,notify,read,update,rende
   });
  }
  document.addEventListener('click',async event=>{
+  const add=event.target.closest('[data-add-interrupted]');
+  if(add&&!add.disabled){
+   const id=add.dataset.addInterrupted;
+   if(current()?.id!==id)return;
+   add.disabled=true;
+   try{update(await api.invoke('quota-activation',{action:'add-interrupted',id}));}
+   catch(error){notify(error.message);last='';}
+   finally{sync();render();}
+   return;
+  }
+  const stop=event.target.closest('[data-interrupt-selected]');
+  if(stop&&!stop.disabled){
+   const {interruptSelected:id,turn:turnId}=stop.dataset;
+   if(current()?.id!==id||current()?.turnId!==turnId)return;
+   stop.disabled=true;
+   try{update(await api.invoke('quota-activation',{action:'interrupt-selected',id,turnId}));}
+   catch(error){notify(error.message);last='';}
+   finally{sync();render();}
+   return;
+  }
   const button=event.target.closest('[data-interrupted]');
   if(!button||button.disabled)return;
   const {interrupted,login,dismiss}=button.dataset;

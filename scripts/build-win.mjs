@@ -28,8 +28,8 @@ const images=JSON.parse(powershell('Add-Type -AssemblyName System.Drawing;$sourc
 const iconHeader=Buffer.alloc(6+images.length*16);iconHeader.writeUInt16LE(1,2);iconHeader.writeUInt16LE(images.length,4);let iconOffset=iconHeader.length;
 const iconImages=images.map((image,i)=>{const png=Buffer.from(image.data,'base64'),at=6+i*16;iconHeader[at]=iconHeader[at+1]=image.size===256?0:image.size;iconHeader.writeUInt16LE(1,at+4);iconHeader.writeUInt16LE(32,at+6);iconHeader.writeUInt32LE(png.length,at+8);iconHeader.writeUInt32LE(iconOffset,at+12);iconOffset+=png.length;return png;});
 const icon=path.join(native,'ContextManager.ico');fs.writeFileSync(icon,Buffer.concat([iconHeader,...iconImages]));
-for(const [source,target,refs]of [['Launcher.cs','codex-context.exe',['System.Web.Extensions.dll']]]){
-  const r=spawnSync(compiler,['/nologo','/optimize+','/target:winexe','/platform:anycpu','/win32icon:'+icon,...refs.map(r=>'/reference:'+r),'/out:'+path.join(native,target),path.join(repo,'windows/native',source)],{encoding:'utf8',windowsHide:true});
+for(const [source,target,refs]of [['Launcher.cs','codex-context.exe',['System.Web.Extensions.dll']],['AccountProcesses.cs','account-processes.exe',[]]]){
+  const r=spawnSync(compiler,['/nologo','/optimize+',source==='Launcher.cs'?'/target:winexe':'/target:exe','/platform:anycpu','/win32icon:'+icon,...refs.map(r=>'/reference:'+r),'/out:'+path.join(native,target),path.join(repo,'windows/native',source)],{encoding:'utf8',windowsHide:true});
   if(r.error||r.status!==0)throw Error(r.error?.message||r.stdout+r.stderr);
 }
 compileWindowsInstaller({output:path.join(native,'Install Context Manager.exe'),icon});
@@ -61,6 +61,7 @@ if(!fs.existsSync(licenseCache)){
   if(!response.ok)throw Error('Unable to retrieve the bundled Node license');const license=await response.text();if(!license.includes('Node.js'))throw Error('Invalid Node license response');fs.writeFileSync(licenseCache,license);
 }
 fs.copyFileSync(licenseCache,path.join(app,'vendor/Node-LICENSE.txt'));
+fs.copyFileSync(path.join(native,'account-processes.exe'),path.join(app,'windows/native/account-processes.exe'));
 fs.copyFileSync(path.join(native,'codex-context.exe'),path.join(app,'windows/native/codex-context.exe'));
 fs.copyFileSync(path.join(native,'Install Context Manager.exe'),path.join(out,'Install Context Manager.exe'));
 const sourceHash=crypto.createHash('sha256');

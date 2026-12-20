@@ -33,6 +33,9 @@ test('authenticated analytics scans local numeric records and rejects invalid fi
   const costResult=await fetch(url,{method:'POST',headers,body:JSON.stringify({costStart:now-650000,costEnd:now-550000})});assert.equal(costResult.status,200);const costReport=await costResult.json();assert.equal(costReport.costCalendar.customRange,true);assert.equal(costReport.costCalendar.daily.reduce((n,p)=>n+p.requests,0),1);
   const filtered=await fetch(url,{method:'POST',headers,body:JSON.stringify({model:'Missing'})});assert.equal(filtered.status,200);const filteredReport=await filtered.json();assert.equal(filteredReport.model,'Missing');assert.equal(filteredReport.quality.requests,0);
   const r=await fetch(url,{method:'POST',headers,body:'{}'});assert.equal(r.status,200);const report=await r.json();assert.equal(report.quality.requests,3);assert.equal(report.charts.length,16);
+  const annual=await fetch(url,{method:'POST',headers,body:JSON.stringify({annual:true})});
+  assert.equal(annual.status,200);
+  assert.equal((await annual.json()).years.reduce((n,y)=>n+y.requests,0),3);
   const saved=JSON.parse(fs.readFileSync(path.join(control,'state.json')));assert.equal(saved.version,9);assert.equal(saved.policies.preserved.window,400000);
  } finally {d.web.closeAllConnections();await new Promise(r=>d.web.close(r));await new Promise(r=>d.ipcServer.close(r));await new Promise(r=>setTimeout(r,150));fs.rmSync(temp,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 });

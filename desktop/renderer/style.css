@@ -1,3 +1,4 @@
+@import url("./annual-report.css");
 :root{color-scheme:dark;--bg:#181818;--surface:#292929;--line:rgba(255,255,255,.09);--blue:#4580fc;--muted:#999;--radius:26px;font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",sans-serif;font-size:13px;color:#eee;background:var(--bg)}
 .scroll-edge{position:fixed;pointer-events:none;backdrop-filter:blur(4px);background:color-mix(in srgb,var(--edge-background) 65%,transparent);mask-image:linear-gradient(to bottom,#000,rgba(0,0,0,.88) 20%,rgba(0,0,0,.35) 60%,transparent)}
 .scroll-edge-bottom{mask-image:linear-gradient(to top,#000,rgba(0,0,0,.88) 20%,rgba(0,0,0,.35) 60%,transparent)}
@@ -51,8 +52,8 @@ input[type=text]{background:#ffffff08;color:inherit;border:1px solid var(--line)
 
 #charts{margin-left:38px}.chart-y-tick{position:absolute;left:-42px;width:36px;text-align:right;transform:translateY(-50%);color:var(--muted);font-size:10px;line-height:1;pointer-events:none}.chart-legend{flex-wrap:wrap;gap:6px 16px;line-height:1.4}.event-legend{margin-bottom:8px}
 .chart-hover-tooltip{position:fixed;z-index:90;width:300px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:hidden;pointer-events:none;padding:12px 14px;background:#262626f5;border:1px solid #ffffff24;border-radius:10px;box-shadow:0 8px 28px #0008;font-size:12px;line-height:1.4}.chart-tooltip-header{display:flex;justify-content:space-between;align-items:baseline;gap:2px 8px;flex-wrap:wrap}
-.chart-tooltip-header strong{font-size:12px;font-weight:550}
-.chart-api-cost{margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums;color:#86d9ae;font-weight:550}
+.chart-response-title{flex:1;min-width:116px}.chart-tooltip-header strong{font-size:12px;font-weight:550}
+.chart-tooltip-footer{display:flex;align-items:center;gap:8px}.chart-quota{font-size:11px;line-height:1.35}.chart-api-cost{text-align:right;margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums;color:#86d9ae;font-weight:550}
 .chart-tooltip-metrics{display:grid;grid-template-columns:1fr 1fr;gap:9px 16px;margin:10px 0}.chart-tooltip-metrics>div{display:flex;flex-direction:column;gap:3px}.chart-tooltip-metrics span,.chart-hover-tooltip p{font-size:10px;color:var(--muted)}.chart-tooltip-metrics strong{font-size:13px;font-weight:500;font-variant-numeric:tabular-nums}.chart-hover-tooltip p{margin:0}
 @media(forced-colors:active){.chart-hover-tooltip{background:Canvas;color:CanvasText;border-color:CanvasText}}
 
@@ -198,7 +199,7 @@ input[type=text]{background:#ffffff08;color:inherit;border:1px solid var(--line)
 :is(.project-navigation,.sidebar-account-list)::-webkit-scrollbar-button{display:none;width:0;height:0}
 
 /* Separate event lanes; marker width is bounded by adjacent bucket spacing. */
-.events-plot{height:76px}.events-plot .event-marker{height:8px;min-width:0;border-radius:2px}.event-marker.model{background:#e9b76f}.event-marker.effort{background:#70cfce}.event-legend{flex-wrap:wrap;row-gap:5px}
+.events-plot .event-marker.branch{background:#b7db65}.events-plot .event-marker.account{background:#f28fb8}.events-plot .event-marker:is(.account,.branch){border-radius:50%;width:7px;height:7px}.timeline-account-row{display:flex;align-items:baseline;gap:9px;font-size:11px;margin-top:5px;font-variant-numeric:tabular-nums}.timeline-account-row strong{font-weight:550;color:#86d9ae}.events-plot .event-marker{height:8px;min-width:0;border-radius:2px}.event-marker.model{background:#e9b76f}.event-marker.effort{background:#70cfce}.event-legend{flex-wrap:wrap;row-gap:5px}
 
 #activation-date{color-scheme:dark;background:#ffffff08;color:var(--text,#eee);border:1px solid #ffffff20;border-radius:12px;padding:10px 12px;font:inherit;max-width:100%}
 /* Native-style settings switches, shared by general and quota settings. */
@@ -307,6 +308,7 @@ input[type=text]{background:#ffffff08;color:inherit;border:1px solid var(--line)
 .reserve-input input::-webkit-inner-spin-button{appearance:none}
 .reserve-panel p{margin:0;line-height:1.6}
 .reserve-tool{position:fixed;z-index:24;bottom:20px;right:22px}
+.reserve-tool.open ~ .annual-launch{visibility:hidden}
 .reserve-tool[hidden]{display:none}
 .reserve-launch{display:grid;place-items:center;width:42px;height:42px;padding:0;border-radius:15px;background:#303030;border:1px solid #ffffff25;box-shadow:0 5px 20px #0005;color:#ddd;transition:transform .2s,background .2s}
 .reserve-launch:hover{transform:translateY(-2px);background:#414141}
@@ -455,3 +457,4 @@ input[type=text]{background:#ffffff08;color:inherit;border:1px solid var(--line)
 .price-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
 .price-actions details[open]{width:100%;min-width:0}
 .price-actions>button{margin-left:auto}
+.detail-cost .price-actions{padding-right:40px}

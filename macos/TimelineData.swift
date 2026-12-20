@@ -13,12 +13,19 @@ func timelineSpeedMode(_ raw:String?)->String? {
 struct TimelineSettingChange:Sendable {
     let responseIndex:Int;let field:String;let from:String;let to:String
 }
+struct TimelineAccountRange:Identifiable,Sendable {
+    let id:Int;var end:Int;let account:ContextStatistics.Response.Account
+}
+struct TimelineBranchChange:Identifiable,Sendable {let id:Int;let position:Int}
+struct TimelineAccountChange:Identifiable,Sendable {
+    let id:Int;let position:Int;let drop:Bool
+}
 struct TimelineBucket:Identifiable,Sendable {
     let id:Int;let entryRange:Range<Int>;let startPosition:Int;let endPosition:Int
     var position:Double{Double(startPosition+endPosition)/2}
     let firstResponse:Int?;let lastResponse:Int?;let responses:Int;let measured:Int
     let inputSamples:Int;let cacheSamples:Int;let inputMean:Double?;let cacheMean:Double?;let cacheMinimum:Int?;let speed:Double?
-    let outputTokens:Int;let outputSamples:Int;let costMeanUSD:Double?;let finals:Int;let users:Int;let compactions:Int;let zeroCaches:Int
+    let accountRanges:[TimelineAccountRange];let branchChanges:[TimelineBranchChange];let accountChanges:[TimelineAccountChange];let outputTokens:Int;let outputSamples:Int;let weeklyMean:Double?;let quotaMean:Double?;let costMeanUSD:Double?;let finals:Int;let users:Int;let compactions:Int;let zeroCaches:Int
     let models:[String];let settingsChanges:[TimelineSettingChange];let speedModes:[String]
     var title:String {
         if let firstResponse,let lastResponse{return firstResponse==lastResponse ? L("响应 #{0}", firstResponse):L("响应 #{0}–#{1}", firstResponse, lastResponse)}
@@ -26,10 +33,15 @@ struct TimelineBucket:Identifiable,Sendable {
     }
 }
 private struct TimelineAccumulator {
+    var accountRanges=[TimelineAccountRange]()
+    var branchChanges=[TimelineBranchChange]()
+    var accountChanges=[TimelineAccountChange]()
     var start:Int;var end:Int
     var firstResponse:Int?;var lastResponse:Int?;var responses=0;var measured=0
     var inputSum=0.0;var inputCount=0;var cacheSum=0.0;var cacheCount=0;var cacheMinimum:Int?
-    var generatedTokens=0.0;var duration=0.0;var output=0;var outputSamples=0;var costSum=0.0;var priced=0
+    var generatedTokens=0.0;var duration=0.0;var output=0;var outputSamples=0;var weeklySum=0.0;var weeklyCount=0;var quotaSum=0.0;var quotaCount=0;var costSum=0.0;var priced=0
+    var weeklyMean:Double? {weeklyCount>0 && weeklyCount==responses ? weeklySum/Double(responses):nil}
+    var quotaMean:Double? {quotaCount>0 && quotaCount==responses ? quotaSum/Double(responses):nil}
     var costMeanUSD:Double? {priced>0 && priced==responses ? costSum/Double(responses):nil}
     var finals=0;var users=0;var compactions=0;var zeros=0;var models=Set<String>();var settingsChanges:[TimelineSettingChange]=[];var speedModes:[String]=[]
 }
@@ -83,16 +95,23 @@ struct TimelineData:Sendable {
         let output=responses.map{TimelineEntry(id:$0.id,position:$0.position,kind:L("响应 #{0} · {1}", $0.index, L($0.kind)),eventType:$0.eventType,response:$0,event:nil)}
         let inputEvents=events.map{TimelineEntry(id:$0.id,position:$0.position,kind:$0.kind,eventType:$0.eventType,response:nil,event:$0)}
         let entries=(output+inputEvents).sorted{$0.position<$1.position};self.entries=entries
-        bucketSize=max(1,Int(ceil(Double(max(responses.count,events.isEmpty ? 0:1))/Double(max(1,limit)))))
+        let prefix=responses.firstIndex{$0.inherited != true} ?? 0
+        let split=limit>1 ? prefix:0
+        var size=max(1,Int(ceil(Double(responses.count)/Double(max(1,limit)))))
+        if split>0 && (split+size-1)/size+(responses.count-split+size-1)/size>limit {
+            size=Int(ceil(Double(responses.count)/Double(limit-1)))
+        }
+        bucketSize=size
+        let offset=((split+size-1)/size)*size-split
         let eventBinSize=max(1,Int(ceil(Double(entries.count)/Double(max(1,limit)))))
-        let count=responses.isEmpty ? Int(ceil(Double(entries.count)/Double(eventBinSize))):Int(ceil(Double(responses.count)/Double(bucketSize)))
+        let count=responses.isEmpty ? Int(ceil(Double(entries.count)/Double(eventBinSize))):Int(ceil(Double(responses.count+offset)/Double(bucketSize)))
         guard !entries.isEmpty else{buckets=[];byID=[:];entryBuckets=[];speed=[];input=[];cache=[];return}
         var bins=Array(repeating:TimelineAccumulator(start:0,end:0),count:count)
         var speed=TimelineMetric(bins:Array(repeating:.init(),count:count)),input=TimelineMetric(bins:Array(repeating:.init(),count:count)),cache=TimelineMetric(bins:Array(repeating:.init(),count:count))
         var lookup:[String:Int]=[:],mapping:[Int]=[],responseIndex=0,seenBins=Set<Int>(),previousConfig:String?,previousSettings:ContextStatistics.Response.Config?
         for (index,entry) in entries.enumerated(){
             if index%256==0{try Task.checkCancellation()}
-            let bucket=min(count-1,responses.isEmpty ? index/eventBinSize:responseIndex/bucketSize)
+            let bucket=min(count-1,responses.isEmpty ? index/eventBinSize:(responseIndex+(responseIndex>=split ? offset:0))/bucketSize)
             lookup[entry.id]=index;mapping.append(bucket)
             if seenBins.insert(bucket).inserted{bins[bucket].start=index};bins[bucket].end=index+1
             if entry.eventType=="compaction",entry.event != nil{bins[bucket].compactions+=1;speed.reset();input.reset();cache.reset()}
@@ -100,6 +119,19 @@ struct TimelineData:Sendable {
             guard let r=entry.response else{continue}
             responseIndex+=1;bins[bucket].responses+=1
             if bins[bucket].firstResponse==nil{bins[bucket].firstResponse=r.index};bins[bucket].lastResponse=r.index
+            if let account=r.responseAccount {
+                let last=bins[bucket].accountRanges.count-1
+                if last>=0, r.accountChanged != true, bins[bucket].accountRanges[last].end+1==r.index, bins[bucket].accountRanges[last].account==account {
+                    bins[bucket].accountRanges[last].end=r.index
+                } else {
+                    bins[bucket].accountRanges.append(TimelineAccountRange(id:r.index,end:r.index,account:account))
+                }
+            }
+            if r.branchChanged==true {bins[bucket].branchChanges.append(TimelineBranchChange(id:r.index,position:r.position))}
+            if r.accountChanged==true {
+                cache.reset()
+                bins[bucket].accountChanges.append(TimelineAccountChange(id:r.index,position:r.position,drop:(r.cacheDelta ?? 0)<0))
+            }
             if r.eventType=="final"{bins[bucket].finals+=1}
             if r.cacheStatus=="zero_in_log"{bins[bucket].zeros+=1}
             if let model=r.config.model{bins[bucket].models.insert(model)}
@@ -115,6 +147,8 @@ struct TimelineData:Sendable {
             if let previousConfig,previousConfig != config{speed.reset();input.reset();cache.reset()};previousConfig=config
             if let n=r.inputTokens{bins[bucket].inputSum+=Double(n);bins[bucket].inputCount+=1}
             if let n=r.cachedInputTokens{bins[bucket].cacheSum+=Double(n);bins[bucket].cacheCount+=1;bins[bucket].cacheMinimum=min(bins[bucket].cacheMinimum ?? n,n)}
+            if let q=r.weeklyQuotaPercent,q.isFinite{bins[bucket].weeklySum+=q;bins[bucket].weeklyCount+=1}
+            if let q=r.fiveQuotaPercent,q.isFinite{bins[bucket].quotaSum+=q;bins[bucket].quotaCount+=1}
             if let usd=r.costEstimate?.usd,usd.isFinite{bins[bucket].costSum+=usd;bins[bucket].priced+=1}
             if let n=r.outputTokens{bins[bucket].output+=n;bins[bucket].outputSamples+=1}
             if r.tokensPerSecond != nil,let n=r.outputTokens,let ms=r.durationMs,ms>0{bins[bucket].generatedTokens+=Double(n);bins[bucket].duration+=ms;bins[bucket].measured+=1}
@@ -122,7 +156,7 @@ struct TimelineData:Sendable {
             input.add(r.inputTokens.map(Double.init),source:r.inputSegment,bucket:bucket,period:self.period)
             cache.add(r.cachedInputTokens.map(Double.init),source:r.cacheSegment,bucket:bucket,period:self.period)
         }
-        let result=bins.enumerated().map{index,b in TimelineBucket(id:index,entryRange:b.start..<b.end,startPosition:entries[b.start].position,endPosition:entries[b.end-1].position,firstResponse:b.firstResponse,lastResponse:b.lastResponse,responses:b.responses,measured:b.measured,inputSamples:b.inputCount,cacheSamples:b.cacheCount,inputMean:b.inputCount>0 ? b.inputSum/Double(b.inputCount):nil,cacheMean:b.cacheCount>0 ? b.cacheSum/Double(b.cacheCount):nil,cacheMinimum:b.cacheMinimum,speed:b.duration>0 ? b.generatedTokens/(b.duration/1000):nil,outputTokens:b.output,outputSamples:b.outputSamples,costMeanUSD:b.costMeanUSD,finals:b.finals,users:b.users,compactions:b.compactions,zeroCaches:b.zeros,models:b.models.sorted(),settingsChanges:b.settingsChanges,speedModes:b.speedModes)}
+        let result=bins.enumerated().map{index,b in TimelineBucket(id:index,entryRange:b.start..<b.end,startPosition:entries[b.start].position,endPosition:entries[b.end-1].position,firstResponse:b.firstResponse,lastResponse:b.lastResponse,responses:b.responses,measured:b.measured,inputSamples:b.inputCount,cacheSamples:b.cacheCount,inputMean:b.inputCount>0 ? b.inputSum/Double(b.inputCount):nil,cacheMean:b.cacheCount>0 ? b.cacheSum/Double(b.cacheCount):nil,cacheMinimum:b.cacheMinimum,speed:b.duration>0 ? b.generatedTokens/(b.duration/1000):nil,accountRanges:b.accountRanges,branchChanges:b.branchChanges,accountChanges:b.accountChanges,outputTokens:b.output,outputSamples:b.outputSamples,weeklyMean:b.weeklyMean,quotaMean:b.quotaMean,costMeanUSD:b.costMeanUSD,finals:b.finals,users:b.users,compactions:b.compactions,zeroCaches:b.zeros,models:b.models.sorted(),settingsChanges:b.settingsChanges,speedModes:b.speedModes)}
         buckets=result;byID=lookup;entryBuckets=mapping
         self.speed=speed.points(result,raw:{$0.speed},period:self.period);self.input=input.points(result,raw:{$0.inputMean},period:self.period);self.cache=cache.points(result,raw:{$0.cacheMean},period:self.period)
     }

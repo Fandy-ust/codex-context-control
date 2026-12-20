@@ -97,3 +97,44 @@ test('generation rate excludes the separately identified pre-generation gap; rev
  const r=buildTimeline(events,id).responses[0];assert.equal(r.durationMs,5000);assert.equal(r.preGenerationGapMs,8000);assert.equal(r.recordToCompletionMs,13000);assert.equal(r.tokensPerSecond,100);
  const invalid=[...events.slice(0,3),e('token_usage_record',{response_id:'a',usage:{output_tokens:500}},9500)];assert.equal(buildTimeline(invalid,id).responses[0].tokensPerSecond,null);
 });
+
+test('fork trend inherits the exact prefix across generations without charging it twice',async()=>{
+ const f=fixture(),grand='33333333-3333-3333-3333-333333333333';
+ const get=createContextStatisticsService(f.home);
+ const usage=(owner,key,cached)=>e('token_usage_record',{response_id:key,usage:{input_tokens:200,cached_input_tokens:cached,cache_write_input_tokens:0,output_tokens:15}},20,owner);
+ const meta=(key,base)=>e('session_meta',{id:key,history_base:base},0,key);
+ const boundary=(thread_id,file,end_ordinal_exclusive)=>({thread_id,end_byte_offset:fs.statSync(file).size,end_ordinal_exclusive});
+ try{
+  const a=f.write(grand,[meta(grand),e('turn_context',{model:'gpt-6-astra'},1,grand),usage(grand,'a',130)]);
+  const b=f.write(parent,[meta(parent,boundary(grand,a,3)),usage(parent,'b',150)]);
+  const child=f.write(id,[meta(id,boundary(parent,b,5))]);
+  fs.appendFileSync(b,JSON.stringify(usage(parent,'future',190))+'\n');
+  const empty=await get(id);
+  assert.equal(empty.inheritedResponses,2);
+  assert.equal(empty.cost.totalRequests,0);
+  fs.appendFileSync(child,JSON.stringify(usage(id,'c',10))+'\n');
+  const result=await get(id,true);
+  assert.deepEqual(result.responses.map(r=>r.id),['a','b','c']);
+  assert.deepEqual(result.responses.filter(r=>r.branchChanged).map(r=>r.index),[2,3]);
+  assert.equal(result.responses.at(-1).cacheDelta,-140);
+  assert.equal(result.responses.at(-1).index,3);
+  assert.equal(result.cost.totalRequests,1);
+  assert.ok(result.responses[0].costEstimate.usd>0);
+  assert.equal(result.cost.usd,result.responses[2].costEstimate.usd);
+  assert.deepEqual(responseTimeline(readHistory(f.home,id),id).map(r=>r.id),['c']);
+ }finally{get.close();f.close();}
+});
+
+test('continued rollout of the same thread keeps costs and creates no fork marker',()=>{
+ const f=fixture();
+ try{
+  const usage=key=>e('token_usage_record',{response_id:key,usage:{input_tokens:50,output_tokens:3}});
+  const file=f.write(parent,[e('session_meta',{id}),usage('early')]);
+  const base={thread_id:parent,end_byte_offset:fs.statSync(file).size,end_ordinal_exclusive:2};
+  f.write(id,[e('session_meta',{id,history_base:base}),usage('later')]);
+  const result=analyzeContext(f.home,id);
+  assert.equal(result.inheritedResponses,undefined);
+  assert.equal(result.cost.totalRequests,2);
+  assert.ok(result.responses.every(r=>!r.branchChanged));
+ }finally{f.close();}
+});

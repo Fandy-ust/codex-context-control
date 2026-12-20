@@ -28,7 +28,7 @@ if(app.isPackaged)process.chdir(repo);
 if(fs.existsSync(path.join(repo,'vendor/node.exe')))process.env.CONTEXT_CONTROL_NODE=path.join(repo,'vendor/node.exe');
 const demo=args.includes('--demo'),smoke=args.includes('--smoke-test');
 const liveHome=process.env.CONTEXT_CONTROL_LIVE_HOME||defaultRoot();
-if(smoke)setTimeout(()=>{console.error('UI_SMOKE_FAILED startup timeout');app.exit(1);},60000).unref();
+if(smoke)setTimeout(()=>{console.error('UI_SMOKE_FAILED startup timeout');app.exit(1);},args.includes('--annual-smoke')?120000:60000).unref();
 if(demo&&!process.env.CONTEXT_CONTROL_HOME)process.env.CONTEXT_CONTROL_HOME=path.join(os.tmpdir(),'context-manager-demo');
 const {root,readJSON,atomicJSON,ensureRoot,settings}=await import('../src/paths.mjs');
 const {createUpdateManager}=await import('../src/updates.mjs');
@@ -349,7 +349,7 @@ ipcMain.handle('context-manager',async(event,action,params)=>{
     const answer=await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender),{type:'question',title:label('请求 Codex 原生压缩？','Request native Codex compaction?'),message:label('请求 Codex 原生压缩？','Request native Codex compaction?'),detail:label('压缩可能使用现有模型额度。压缩结果长度无法保证，完成后需要重新测量。','Compaction may use your existing model allowance. Retained length is not guaranteed and must be measured again afterwards.'),buttons:[label('取消','Cancel'),label('请求压缩','Request compaction')],defaultId:0,cancelId:0,noLink:true});return {confirmed:answer.response===1};
   }
   if(action==='open-reference'){
-    const urls={'cloud-sync':'https://github.com/Fandy-ust/codex-context-control/blob/main/docs/CLOUD_SYNC.md',pricing:'https://openai.com/api/pricing/',caching:'https://developers.openai.com/api/docs/guides/prompt-caching#monitor-cache-performance',compaction:'https://developers.openai.com/api/docs/guides/compaction'};
+    const urls={project:'https://github.com/Fandy-ust/codex-context-control','cloud-sync':'https://github.com/Fandy-ust/codex-context-control/blob/main/docs/CLOUD_SYNC.md',pricing:'https://openai.com/api/pricing/',caching:'https://developers.openai.com/api/docs/guides/prompt-caching#monitor-cache-performance',compaction:'https://developers.openai.com/api/docs/guides/compaction'};
     if(smoke||!Object.hasOwn(urls,params.id))throw Error('Unknown reference');await shell.openExternal(urls[params.id]);return {ok:true};
   }
   if(action==='quota-select'){
@@ -417,6 +417,127 @@ if(args.includes('--quit')){app.quit();}else{
         for(let i=0;i<15&&!opened;i++)await pause();
         if(!opened||menuShown)throw Error('Tray open-main button failed');
         console.log('TRAY_CLICK_SMOKE passed');app.exit(0);return;
+      }
+      if(args.includes('--annual-smoke')&&demo){
+        // Keep rendering even when another window covers the test.
+        main.webContents.setBackgroundThrottling(false);
+        main.hide();
+        await loaded(main);
+        if(args.includes('--annual-compact'))main.setSize(960,670);
+        const js=source=>main.webContents.executeJavaScript(source);
+        const click=selector=>js(`document.querySelector('${selector}').click()`);
+        const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+        const directory=process.env.CONTEXT_CONTROL_SMOKE_SCREENSHOT_DIR;
+        if(directory)fs.mkdirSync(directory,{recursive:true});
+        const capture=async name=>{
+          await pause(850);
+          if(directory){
+            if(name==='annual-17')await js(`Promise.all([
+              document.querySelector('.ar-stub img').decode(),
+              ...document.querySelector('.ar-story').getAnimations().map(a=>a.finished)
+            ]).then(()=>true)`);
+            await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+            const image=await main.webContents.capturePage();
+            if(name==='annual-17')fs.writeFileSync(path.join(directory,'ticket.png'),image.toPNG());
+            fs.writeFileSync(path.join(directory,name+'.png'),image.resize({width:900}).toPNG());
+          }
+        };
+        await capture('entry');
+        if(!await js("document.querySelector('.annual-launch').getBoundingClientRect().bottom < document.querySelector('.reserve-launch').getBoundingClientRect().top"))throw Error('Annual entry overlap');
+        await click('.annual-launch');
+        for(let page=0;page<18;page++){
+          await capture('annual-'+page);
+          const valid=await js(`(()=>{const d=document.querySelector('.annual-report[open]'),s=d?.querySelector('section');return d?.dataset.page==='${page}'&&s.scrollWidth<=s.clientWidth+1&&s.scrollHeight<=s.clientHeight+1})()`);
+          if(!valid)throw Error('Annual layout '+page);
+          if(page===1||page===5){
+            // Use Chromium's hover state so the user's pointer cannot reset it.
+            const input=main.webContents.debugger;
+            input.attach();
+            try{
+              await input.sendCommand('DOM.enable');
+              await input.sendCommand('CSS.enable');
+              const {root}=await input.sendCommand('DOM.getDocument');
+              const {nodeId}=await input.sendCommand('DOM.querySelector',{nodeId:root.nodeId,selector:'[data-preview].peak'});
+              await input.sendCommand('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:['hover']});
+              await capture('annual-day-'+page);
+              if(!await js(`(()=>{
+                const dot=document.querySelector('[data-preview].peak');
+                return dot && getComputedStyle(dot,'::before').content.includes(dot.dataset.preview);
+              })()`))throw Error('Annual day preview '+page);
+            }finally{input.detach();}
+          }
+          if(page===2){
+            const {hours,peakHour}=demoQuotaAnalytics({annual:true}).years[0];
+            const preview=await js(`(()=>{
+              const svg=document.querySelector('.ar-clock svg'),box=svg.getBoundingClientRect();
+              const tip=document.querySelector('.ar-tip'),rays=[...svg.querySelectorAll('.ar-ray')];
+              return Array.from({length:24},(_,i)=>{
+                const a=i*Math.PI/12;
+                svg.dispatchEvent(new PointerEvent('pointermove',{clientX:box.x+box.width*(.5+.32*Math.sin(a)),clientY:box.y+box.height*(.5-.32*Math.cos(a))}));
+                return [rays.findIndex(r=>r.classList.contains('is-active')),tip.hidden?null:parseInt(tip.textContent,10),
+                  document.querySelector('.ar-period strong').textContent];
+              });
+            })()`);
+            if(preview.some(([hour,count,range],i)=>hour!==i||count!==hours[i]||range!==String(i).padStart(2,'0')+':00 – '+String((i+1)%24).padStart(2,'0')+':00'))throw Error('Annual hour preview');
+            await capture('annual-hour');
+            if(!await js(`(()=>{
+              const svg=document.querySelector('.ar-clock svg'),ray=svg.querySelectorAll('.ar-ray')[23];
+              const style=getComputedStyle(ray);
+              const extended=parseFloat(style.strokeWidth)>6&&parseFloat(style.strokeDasharray)>parseFloat(ray.style.getPropertyValue('--length'));
+              svg.dispatchEvent(new PointerEvent('pointerleave'));
+              const reset=document.querySelector('.ar-tip').hidden&&+svg.getAttribute('aria-valuenow')===${peakHour};
+              for(const key of ['End','ArrowRight'])svg.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
+              return extended&&reset&&svg.getAttribute('aria-valuenow')==='0'&&document.querySelector('.annual-report').dataset.page==='2';
+            })()`))throw Error('Annual hour reset');
+          }
+          if(page===6){
+            const columns=await js(`[...document.querySelectorAll('.ar-model-column')].map(c=>{
+              const box=c.getBoundingClientRect(),rows=[...c.querySelectorAll('li')];
+              return {left:box.left,right:box.right,count:rows.length,fit:rows.every(row=>row.scrollWidth<=row.clientWidth+1)};
+            })`);
+            if(columns.length!==2||columns[0].right>=columns[1].left||columns.some(c=>c.count!==4||!c.fit))throw Error('Annual model comparison');
+          }
+          if((page===6||page===7)&&await js("!!document.querySelector('.ar-story .ar-note')"))throw Error('Unexpected annual footnote');
+          if(page===7&&!await js("!!document.querySelector('.ar-story .ar-price')"))throw Error('Missing annual price');
+          if(page>=9&&page<=14){
+            const metric=['cost','warm','input','output','requests','single'][page-9];
+            if(!await js(`document.querySelectorAll('[data-ranking="${metric}"] .ar-column').length===${page===14?1:2}&&!document.querySelector('.ar-tabs')`))throw Error('Annual podium '+page);
+            if(page===9){
+              await click('.annual-report [data-next]');
+              if(!await js("matchMedia('(prefers-reduced-motion: reduce)').matches || !!document.querySelector('.ar-arriving')?.getAnimations().length"))throw Error('Annual animation');
+              await click('.annual-report [data-prev]');
+              await pause(620);
+            }
+          }
+          if(page===16){
+            if(await js("!!document.querySelector('.ar-bill-note') || !document.querySelector('.ar-story .ar-total')"))throw Error('Annual estimate');
+            await click('[data-accounts]');
+            await js("for(const s of document.querySelectorAll('.ar-account-list select')){if(!s.value){s.value='pro100';s.dispatchEvent(new Event('change',{bubbles:true}));}s.nextElementSibling.nextElementSibling.value=2;}");
+            await capture('accounts');
+            await click('.ar-account-list input');
+            await click('.ar-apply .ar-primary');await capture('selected');
+            if(!await js("document.querySelector('.annual-report').dataset.page==='16' && !!document.querySelector('.ar-story .ar-total')"))throw Error('Account selection');
+          }
+          if(page===17){
+            const {usd}=demoQuotaAnalytics({annual:true,accountIds:['work']}).years[0];
+            const fare='≈'+usd.toLocaleString('en-US',{style:'currency',currency:'USD'});
+            if(!await js(`(()=>{
+              const button=document.querySelector('.ar-stub [data-project]');
+              const caption=button?.querySelector('span'),box=caption?.getBoundingClientRect();
+              return caption?.textContent===${JSON.stringify(L('扫码查看 GitHub 项目'))} && box.height>0
+                && box.top>=button.querySelector('img').getBoundingClientRect().bottom
+                && box.bottom<=document.querySelector('.ar-stub i').getBoundingClientRect().top
+                && box.width<=button.parentElement.clientWidth;
+            })()`))throw Error('Annual ticket QR caption');
+            if(!await js(`document.querySelector('.ar-stub img')?.naturalWidth>0 && !!document.querySelector('.ar-stub i')
+              && document.querySelector('.ar-fare').textContent.includes('Context Manager')
+              && document.querySelector('.ar-fare b').textContent==='${fare}'`))throw Error('Annual ticket');
+          }
+          await click('.annual-report [data-next]');
+        }
+        await click('.annual-report [data-close]');
+        if(await js("!!document.querySelector('.annual-report[open]')"))throw Error('Annual close');
+        console.log('ANNUAL_UI_SMOKE passed');app.quit();return;
       }
       if(args.includes('--backups-smoke')){
         await loaded(main);await new Promise(r=>setTimeout(r,1000));

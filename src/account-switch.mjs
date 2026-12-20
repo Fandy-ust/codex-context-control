@@ -90,7 +90,7 @@ export function createAccountSwitcher({home,codexHome,secrets=accountVault(home)
     try{secure(home);try{fd=fs.openSync(lockFile,'wx',0o600);fs.writeFileSync(fd,String(process.pid));}catch{throw Error('另一个账号操作尚未结束；请重启管理服务后重试');}if(check){release=await quiesce();await prepare();await guard(context);}return await work();}
     finally{try{await release();}finally{if(fd!=null){fs.closeSync(fd);fs.unlinkSync(lockFile);}busy=false;}}
   }
-  async function readProfile(folder,{refresh=false,quota=false,target=null}={}){
+  async function readProfile(folder,{refresh=false,quota=false,target=null,quotaTimeout}={}){
     const instance=session({home:folder});
     try{
       const account=await instance.read({refresh,quota}),file=path.join(folder,'auth.json');
@@ -98,7 +98,7 @@ export function createAccountSwitcher({home,codexHome,secrets=accountVault(home)
       if(target&&target===profile.id&&onSwitched){
         // Reuse the verified target session. Never poll or launch another runtime.
         try{
-          const response=await instance.rateLimits();
+          const response=await instance.rateLimits(quotaTimeout);
           const limits=response?.rateLimitsByLimitId;
           const rateLimitsByLimitId=limits?.codex?limits:{codex:response?.rateLimits};
           if(normalizeQuota({rateLimitsByLimitId}).some(b=>b.id==='codex'&&(b.primary||b.secondary)))
@@ -140,8 +140,10 @@ export function createAccountSwitcher({home,codexHome,secrets=accountVault(home)
     if(action==='capture')return exclusive(async()=>{const config=fs.existsSync(configFile)?fs.readFileSync(configFile,'utf8'):'';if(!fileBacked(config))throw Error('当前凭据不是文件模式，请通过网页授权添加账号');const value=vault(),source=await readProfile(codexHome);saveProfile(value,source.auth,source.account);metadata.activeId=source.profile.id;saveVault(value);return state();});
     if(action!=='switch')throw Error('未知账号操作');
     if(params.confirmed!==true)throw Error('请先确认切换账号');
+    // The exclusive lock spans preparation, both guards and the commit.
+    let value;
     return exclusive(async()=>{
-      const value=vault(),selected=savedProfile(value,params.id);if(!selected)throw Error('找不到已授权账号');
+      const selected=savedProfile(value,params.id);if(!selected)throw Error('找不到已授权账号');
       if(params.confirmed!==true)throw Error('请先确认切换账号');
       const config=fs.existsSync(configFile)?fs.readFileSync(configFile,'utf8'):null;
       // Switching opts into file storage so the desktop reads the same auth slot.
@@ -154,7 +156,7 @@ export function createAccountSwitcher({home,codexHome,secrets=accountVault(home)
         atomicJSON(path.join(folder,'auth.json'),value.profiles[params.id].auth);
         // Save a refreshed login before checking quota: quota availability is not
         // permission to discard a newly rotated refresh token.
-        const verified=await readProfile(folder,{refresh:true,target:selected.id});if(verified.profile.id!==selected.id)throw Error('账号身份不匹配，已取消切换');
+        const verified=await readProfile(folder,{refresh:true,target:selected.id,quotaTimeout:context.automatic?undefined:2500});if(verified.profile.id!==selected.id)throw Error('账号身份不匹配，已取消切换');
         saveProfile(value,verified.auth,verified.account);saveVault(value);
         // Background supervisors can restart Codex while OAuth validation is in
         // flight. A manual force switch also stops these new sessions immediately
@@ -175,11 +177,11 @@ export function createAccountSwitcher({home,codexHome,secrets=accountVault(home)
         }
         catch(error){metadata.activeId=previousActive;metadata.restartRequired=previousRestart;if(before)atomicText(authFile,before);else fs.unlinkSync(authFile);if(config!=null)atomicText(configFile,config);else if(fs.existsSync(configFile))fs.unlinkSync(configFile);if(projects){atomicText(projects.file,projects.before);if(projectBackup)atomicText(projects.file+'.bak',projectBackup);else if(fs.existsSync(projects.file+'.bak'))fs.unlinkSync(projects.file+'.bak');}throw error;}
         job={status:'switched'};
-        if(onSwitched)await onSwitched(verified.profile,verified.observation);
+        if(onSwitched)await onSwitched(verified.profile,verified.observation,verified.account);
       }finally{cleanup(folder);}
       if(committed&&params.open!==false){try{await openDesktop();metadata.restartRequired=false;persist();}catch{job={status:'switched',error:'账号已切换，请手动打开 Codex'};}}
       return state();
-    },true,async()=>{if(!savedProfile(vault(),params.id))throw Error('找不到已授权账号');if(params.force===true||context.automatic===true)await prepareSwitch(context);},context);
+    },true,async()=>{value=vault();if(!savedProfile(value,params.id))throw Error('找不到已授权账号');if(params.force===true||context.automatic===true)await prepareSwitch(context);},context);
   }
   return {state,quotaProfiles,command,inspect,opened(id){if(id&&metadata.activeId===id){metadata.restartRequired=false;persist();}},close(){closed=true;authorizationURL=null;client?.close();}};
 }

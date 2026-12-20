@@ -37,7 +37,7 @@ export class Bridge {
     this.resolveFork=resolveFork;this.contextCeiling=options.contextCeiling===1;this.resolveNewChatBudget=options.resolveNewChatBudget;this.nativeBudgetSupport=options.nativeBudgetSupport===true;
     this.reserveBlocked=id=>options.reserveBlocked?.(this.quotaObserver.snapshot,id);
     this.quotaObserver=createQuotaObserver(options.observeQuota);
-    this.saveRejectedInput=options.saveRejectedInput;this.resolveCompensation=options.resolveCompensation;this.accountingWindowLimit=options.accountingWindowLimit;this.resolveUsage=options.resolveUsage;this.onContextOperation=options.onContextOperation;this.onContextHookResult=options.onContextHookResult;this.reportContextCompaction=options.reportContextCompaction;
+    this.accountIdentity=options.accountIdentity;this.saveRejectedInput=options.saveRejectedInput;this.resolveCompensation=options.resolveCompensation;this.accountingWindowLimit=options.accountingWindowLimit;this.resolveUsage=options.resolveUsage;this.onContextOperation=options.onContextOperation;this.onContextHookResult=options.onContextHookResult;this.reportContextCompaction=options.reportContextCompaction;
     this.pressureRecovery=createPressureRecovery({
       authorize:options.authorizePressureRecovery,report:options.reportPressureRecovery,graceMs:options.pressureRecoveryGraceMs,
       canRun:record=>!this.accountTransition&&![...this.userQuestions.values()].includes(record.id),
@@ -59,7 +59,7 @@ export class Bridge {
     let m;try{m=JSON.parse(line);}catch{this.writeBackend(line);return;}
     if(!m||typeof m!=='object'||Array.isArray(m)){this.writeBackend(line);return;}
     if(!m.method&&m.id!=null&&this.userQuestions.has(key(m.id))){const r=this.records.get(this.userQuestions.get(key(m.id)));this.userQuestions.delete(key(m.id));if(r){r.inputEpoch=(r.inputEpoch??0)+1;this.notify(r);}}
-    if((m.method==='turn/start'||m.method==='turn/steer')&&this.reserveBlocked(m.params?.threadId)){this.rejectTurn(m,reserveMessage);return;}
+    if((m.method==='turn/start'||m.method==='turn/steer')&&this.reserveBlocked(m.params?.threadId)){this.reportBlocked(m.params?.threadId);this.rejectTurn(m,reserveMessage);return;}
     if(this.accountTransition&&(blockedMethods.has(m.method)||m.method==='thread/start'||m.method==='thread/compact/start')){this.rejectTurn(m,'账号切换正在进行，请稍后重试');return;}
     if(this.resolveNewChatBudget&&m.method==='thread/start'&&m.id!=null&&isNewUserChat(m.params)&&!preparedFork?.newChat){this.prepareNewChat(m).catch(error=>this.rejectTurn(m,error.message));return;}
     if((this.contextCeiling||this.nativeBudgetSupport)&&m.method==='thread/resume'&&m.id!=null&&m.params?.threadId&&!m.params?.path&&!m.params?.ephemeral&&!preparedFork?.resume){this.prepareResume(m).catch(error=>this.rejectTurn(m,error.message));return;}
@@ -234,6 +234,10 @@ export class Bridge {
     if(ready)this.fromClient(line,null,guarded,true);
     const queued=record.queue.splice(0);record.queueBytes=0;for(const pending of queued)this.fromClient(pending);
   }
+  isUsageLimit(error){
+    return error?.codexErrorInfo==='usageLimitExceeded'||['usageLimitExceeded','usage_limit_reached'].includes(error?.code)||
+      /^you['’]ve hit your usage limit[.! ]/i.test(error?.message?.trim()||'');
+  }
   fromServer(line) {
     let m;try{m=JSON.parse(line);}catch{this.writeFrontend(line);return;}
     if(!m||typeof m!=='object'||Array.isArray(m)){this.writeFrontend(line);return;}
@@ -246,11 +250,13 @@ export class Bridge {
       if(pending?.method==='initialize'&&m.result&&!m.error)this.initialized=true;
       if(pending?.method==='turn/start'&&m.error){
         const r=this.records.get(pending.threadId);if(r){r.compensationTurnPending=false;if(r.pressureDirectRequest===key(m.id))r.pressureDirectRequest=null;}
+        if(this.isUsageLimit(m.error)||this.isUsageLimit(m.error.data))this.reportBlocked(pending.threadId,true);
         const recovery=r?.status==='active'?'':this.rejectedInputNote(pending.threadId,pending.input);
         if(recovery&&typeof m.error.message==='string')line=JSON.stringify({...m,error:{...m.error,message:m.error.message+'\n'+recovery}});
       }
       if(pending&&!m.error){
         this.quotaObserver.observe(pending.method,m.result);
+        if(pending.method==='account/read')this.accountIdentity?.(m.result?.account?.email??null);
         const t=m.result?.thread;
         if(t?.id&&['thread/start','thread/resume','thread/fork'].includes(pending.method)) {
           // Resuming an already loaded thread does not necessarily apply its
@@ -328,11 +334,22 @@ export class Bridge {
         if(m.method==='thread/status/changed'){record.status=activityStatus(p.status);this.notify(record);if(record.status==='idle')this.schedule(record);}
         if(m.method==='turn/started'){record.lastStartedAt=timestampMs(p.turn?.startedAt)??Date.now();record.status='active';record.turnId=p.turn.id;if(record.compactionWait&&!record.compactionWait.turnId)record.compactionWait.turnId=p.turn.id;this.pressureRecovery.begin(record,p.turn.id,!!record.pressureDirectRequest);record.pressureDirectRequest=null;if(record.automaticTask?.status==='starting'&&!record.automaticTask.preparingContext){record.automaticTask.turnId=p.turn.id;record.automaticTask.status='running';}record.usageFresh=false;this.notify(record);}
         if(m.method==='error'&&record.compactionWait)record.compactionWait.reject(new Error(p.error?.message||'原生压缩失败'));
-        if(m.method==='turn/completed'){record.completedTurns??=new Map();record.completedTurns.set(p.turn?.id,p.turn?.status);if(record.completedTurns.size>16)record.completedTurns.delete(record.completedTurns.keys().next().value);record.lastCompletedTurnId=p.turn?.id??null;record.lastTurnStatus=p.turn?.status??null;record.compensationTurnPending=false;record.lastCompletedAt=timestampMs(p.turn?.completedAt)??Date.now();if(record.compactionWait){p.turn?.error||['failed','interrupted'].includes(p.turn?.status)?record.compactionWait.reject(new Error(p.turn?.error?.message||'原生压缩未完成')):record.compactionWait.resolve();}if(record.automaticTask&&record.automaticTask.turnId===p.turn.id){record.automaticTask.status=p.turn.error||p.turn.status==='failed'?'error':p.turn.status==='interrupted'?'interrupted':'completed';record.automaticTask.error=p.turn.error?.message??null;record.automaticTask.errorConfirmed=true;record.automaticTask.errorCode=p.turn.error?.codexErrorInfo==='usageLimitExceeded'||p.turn.error?.code==='usageLimitExceeded'?'usageLimitExceeded':null;}record.status='idle';record.turnId=p.turn.id;this.notify(record);this.pressureRecovery.finish(record,p.turn);this.scheduleCompensatedCompaction(record);this.schedule(record);}
+        if(m.method==='error'&&!p.willRetry&&p.turnId&&this.isUsageLimit(p.error))record.limitErrorTurn=p.turnId;
+        if(m.method==='turn/completed'){
+          record.usageLimitTurnId=p.turn?.status==='failed'&&(this.isUsageLimit(p.turn.error)||record.limitErrorTurn===p.turn.id)?p.turn.id:null;
+          record.limitErrorTurn=null;
+          record.completedTurns??=new Map();record.completedTurns.set(p.turn?.id,p.turn?.status);if(record.completedTurns.size>16)record.completedTurns.delete(record.completedTurns.keys().next().value);record.lastCompletedTurnId=p.turn?.id??null;record.lastTurnStatus=p.turn?.status??null;record.compensationTurnPending=false;record.lastCompletedAt=timestampMs(p.turn?.completedAt)??Date.now();if(record.compactionWait){p.turn?.error||['failed','interrupted'].includes(p.turn?.status)?record.compactionWait.reject(new Error(p.turn?.error?.message||'原生压缩未完成')):record.compactionWait.resolve();}if(record.automaticTask&&record.automaticTask.turnId===p.turn.id){record.automaticTask.status=p.turn.error||p.turn.status==='failed'?'error':p.turn.status==='interrupted'?'interrupted':'completed';record.automaticTask.error=p.turn.error?.message??null;record.automaticTask.errorConfirmed=true;record.automaticTask.errorCode=p.turn.error?.codexErrorInfo==='usageLimitExceeded'||p.turn.error?.code==='usageLimitExceeded'?'usageLimitExceeded':null;}record.status='idle';record.turnId=p.turn.id;this.notify(record);this.pressureRecovery.finish(record,p.turn);this.scheduleCompensatedCompaction(record);this.schedule(record);}
         if(m.method==='thread/name/updated'){record.name=p.name;this.notify(record);}
       }
     }
     this.writeFrontend(line);
+  }
+  reportBlocked(id,native=false){
+    const r=this.records.get(id);
+    if(!r||r.ephemeral||r.canAcceptDirectInput===false)return;
+    // A rejected turn never gets its own id. Bind to the preceding local turn.
+    const anchor=r.turnId||r.snapshot?.thread?.turns?.at(-1)?.id||'no-previous-turn';
+    this.notify(r,{blockedSend:{anchor,native}});
   }
   rejectedInputNote(threadId,input){
     try{
@@ -362,7 +379,7 @@ export class Bridge {
     if(ready)this.fromClient(line,null,true);
     const queued=record.queue.splice(0);record.queueBytes=0;for(const pending of queued)this.fromClient(pending);
   }
-  publicRecord(record){return {loadedCompactionThreshold:loadedThreshold(record),...pick(record,['id','name','cwd','model','status','ephemeral','canAcceptDirectInput','observedWindow','expectedWindow','configuredWindow','lastUsage','freshUsage','usageObservedAt','usageInvalidatedAt','usageFresh','phase','message','turnId','revision','forkedFromId','forkPolicy','newChatPolicy','newChatBudgetPending','threadSource','lastStartedAt','lastCompletedAt','automaticTask','compensation','appliedBudget','lastTurnStatus','contextEpoch','lastCompletedTurnId','inputEpoch']),effort:inheritedTaskEffort(record)};}
+  publicRecord(record){return {loadedCompactionThreshold:loadedThreshold(record),...pick(record,['id','name','cwd','model','status','ephemeral','canAcceptDirectInput','observedWindow','expectedWindow','configuredWindow','lastUsage','freshUsage','usageObservedAt','usageInvalidatedAt','usageFresh','phase','message','turnId','revision','forkedFromId','forkPolicy','newChatPolicy','newChatBudgetPending','threadSource','lastStartedAt','lastCompletedAt','automaticTask','compensation','appliedBudget','lastTurnStatus','usageLimitTurnId','contextEpoch','lastCompletedTurnId','inputEpoch']),effort:inheritedTaskEffort(record)};}
   prepareAccountSwitch(){
     if(this.accountTransition)throw Error('账号切换正在进行，请稍后重试');
     if(this.internal.size||this.external.size||[...this.records.values()].some(r=>r.status!=='idle'||r.locked||r.initializing||['starting','running'].includes(r.automaticTask?.status)))throw Error('等待所有聊天空闲后再自动切换账号');
@@ -371,7 +388,7 @@ export class Bridge {
   releaseAccountSwitch(){this.accountTransition=false;return {ok:true};}
   async prepareAutomatic(id){
     if(this.accountTransition)throw Error('账号切换正在进行，请稍后重试');
-    if(this.records.has(id)){await this.notify(this.records.get(id));return {ok:true};}
+    if(this.records.has(id)&&this.records.get(id).status!=='notLoaded'){await this.notify(this.records.get(id));return {ok:true};}
     const resolved=await this.resolveFork(id),policy=resolved?.policy?.enabled?(this.contextCeiling?migrateCeilingPolicy(resolved.policy,resolved.model):policyForModel(resolved.policy,resolved.model)):null;
     let config=policy?{model_context_window:policy.window,model_auto_compact_token_limit:policy.compact}:undefined;
     if(this.contextCeiling)config=ceilingConfig(config);
@@ -384,17 +401,32 @@ export class Bridge {
     if(policy){r.seed.config=config;this.rememberAppliedBudget(r,policy,resolved.model);}
     await this.notify(r);this.schedule(r);return {ok:true};
   }
-  async continueInterrupted({id,turnId,executionId}){
+  async interruptSelected({id,turnId}){
+    const r=this.records.get(id);
+    if(!turnId||r?.turnId!==turnId||!['active','inProgress'].includes(r.status)||this.accountTransition)throw Error('聊天轮次已变化，请刷新后重试');
+    this.pressureRecovery.cancel(r);
+    await this.rpc('turn/interrupt',{threadId:id,turnId});
+    return {ok:true};
+  }
+  async continuationAnchor({id}){
+    const {thread}=await this.rpc('thread/read',{threadId:id,includeTurns:true});
+    if(thread?.id!==id||thread.ephemeral||thread.canAcceptDirectInput===false||!Array.isArray(thread.turns))throw Error('聊天不支持直接输入');
+    return thread.turns.at(-1)?.id||'no-previous-turn';
+  }
+  async continueInterrupted({id,turnId,executionId,usageLimit=false,added=false}){
     await this.prepareAutomatic(id);
     const r=this.records.get(id);
     if(!r||r.status!=='idle'||r.locked||r.initializing||['starting','running'].includes(r.automaticTask?.status))throw Error('请等待聊天空闲');
     const epoch=r.inputEpoch;
     const {thread}=await this.rpc('thread/read',{threadId:id,includeTurns:true});
     const latest=thread?.turns?.at(-1);
-    if(thread?.id!==id||latest?.id!==turnId||latest.status!=='interrupted'||r.inputEpoch!==epoch||
+    const matches=added
+      ? (latest?latest.id===turnId&&['completed','failed','interrupted'].includes(latest.status):thread?.turns?.length===0&&turnId==='no-previous-turn')
+      : latest?.id===turnId&&latest.status===(usageLimit?'failed':'interrupted');
+    if(thread?.id!==id||!matches||r.inputEpoch!==epoch||
        r.turnId&&r.turnId!==turnId)throw Error('聊天已有新进度，请打开原聊天核对');
     return this.startAutomatic(id,{executionId,taskId:executionId,resumeFrom:{turnId,epoch},
-      prompt:'继续上次因额度保护中断的任务。先检查已有进度和操作结果，避免重复执行，沿用原任务的要求和授权范围。'});
+      prompt:'继续'});
   }
   async prepareAutomaticContext(id,task){
     const r=this.records.get(id),generation=r.usageGeneration??0;
@@ -487,8 +519,8 @@ export class Bridge {
   async interruptAutomatic(id,executionId){const r=this.records.get(id),task=r?.automaticTask;
     if(task?.executionId===executionId&&task.preparingContext&&task.status==='starting'){task.status='interrupted';if(r.status==='active'&&r.turnId)await this.rpc('turn/interrupt',{threadId:id,turnId:r.turnId});await this.notify(r);return {ok:true};}
     if(task?.executionId!==executionId||task.status!=='running'||r.status!=='active'||r.turnId!==task.turnId)throw Error('队列轮次已变化，未中断其他任务');await this.rpc('turn/interrupt',{threadId:id,turnId:task.turnId});return {ok:true};}
-  notify(record){
-    return Promise.resolve(this.publish(this.publicRecord(record))).then(reply=>{
+  notify(record,event={}){
+    return Promise.resolve(this.publish({...this.publicRecord(record),...event})).then(reply=>{
       const hadModel=Number.isSafeInteger(record.modelInfo?.max_context_window)&&Number.isInteger(record.modelInfo?.effective_context_window_percent);
       if(reply?.model?.slug===record.model)record.modelInfo=reply.model;
       if(!hadModel&&record.phase==='metadata_missing'&&Number.isSafeInteger(record.modelInfo?.max_context_window)&&Number.isInteger(record.modelInfo?.effective_context_window_percent))this.schedule(record);

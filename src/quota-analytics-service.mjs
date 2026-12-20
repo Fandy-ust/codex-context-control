@@ -65,7 +65,7 @@ export function createQuotaAnalyticsService({home = root, historyHome = codexHom
         const data=Buffer.concat([cipher.update(JSON.stringify([accountIdentity,account?.email||account?.id||scope.slice(-8)])),cipher.final()]);
         identity=JSON.stringify([iv.toString('base64'),cipher.getAuthTag().toString('base64'),data.toString('base64')]);
       }
-      await call('record',{buckets,scope,at,accountGroup,identity});return scope;
+      await call('record',{buckets,scope,at,accountGroup,identity,plan:account?.planType,expiresAt:account?.subscriptionExpiresAt});return scope;
     },
     syncAccount:key=>accountIdentity?crypto.createHmac('sha256',key).update(accountIdentity).digest('hex').slice(0,32):null,
     syncProfiles:async key=>{
@@ -77,7 +77,9 @@ export function createQuotaAnalyticsService({home = root, historyHome = codexHom
         return {...profile,label:typeof label==='string'?label.slice(0,160):profile.label,id:crypto.createHmac('sha256',key).update(raw).digest('hex').slice(0,32)};
       });
     },
+    responseQuotas:(responses,refresh,aliases)=>call('response-quotas',{refresh,aliases,items:responses.map(r=>({id:r.id,at:Date.parse(r.timestamp),usd:r.costEstimate?.usd}))}),
     activationRecommendation:()=>call('activation-recommendation'),
+    rememberPlans:observations=>call('remember-plans',{observations}),
     deleteAccount:params=>call('delete-account',params),
     syncSettings:params=>call('sync-settings',params),
     syncExport:params=>call('sync-export',params),

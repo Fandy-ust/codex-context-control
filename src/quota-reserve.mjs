@@ -117,10 +117,13 @@ export function turnReserve(home,snapshot,threadId){
 
 export function createQuotaReserve({home,read,now=Date.now,load=()=>readJSON(file(home),{}),save=data=>atomicJSON(file(home),data)}){
  let doc=load();
+ // This permission to start turns belongs to this device, never cloud sync.
+ const localFile=home&&path.join(home,'interrupted-auto-resume.json');
+ let autoResume=localFile?readJSON(localFile,false)===true:false;
  const snapshot=()=>{try{return read();}catch{return null;}};
  const state=(ids=[])=>{
   const policy=reserveView(doc,snapshot(),now());
-  return {...policy,skippedChats:ids.filter(id=>skips(doc,policy.login,id))};
+  return {...policy,autoResume,skippedChats:ids.filter(id=>skips(doc,policy.login,id))};
  };
  const blocked=(id,policy=state())=>policy.blocked&&!skips(doc,policy.login,id);
  function merge(remote){
@@ -138,6 +141,12 @@ export function createQuotaReserve({home,read,now=Date.now,load=()=>readJSON(fil
   save(next);doc=next;
  }
  function command({key,value,reset,login,threadId},ids=[]){
+  if(key==='autoResume'){
+   if(typeof value!=='boolean')throw Error('未知额度设置');
+   if(localFile)atomicJSON(localFile,value);
+   autoResume=value;
+   return state(ids);
+  }
   if(key==='skip-chat'){
    if(!login||login!==state().login||typeof value!=='boolean'||!ids.includes(threadId))throw Error('账号或聊天已变化，请刷新后重试');
    key=chatKey(login,threadId);

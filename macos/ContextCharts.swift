@@ -141,7 +141,28 @@ private enum TimelinePlotKind:String {case speed,cache,events}
         .onChange(of:data.revision){_,_ in selection.rebind(data)}
     }
     private func legend(_ title:String,color:Color)->some View {HStack(spacing:4){Circle().fill(color).frame(width:5,height:5);Text(title)}.font(.caption2).foregroundStyle(.secondary)}
-    private var eventLegend:some View {HStack(spacing:10){legend(L("最终"),color:.blue);legend(L("输入"),color:.green);legend(L("压缩"),color:.purple);legend(L("零值"),color:.orange);legend(L("切换模型"),color:.yellow);legend(L("切换思考额度"),color:.cyan)}}
+    private var activeLanes:[Int] {
+        var lanes=Set<Int>()
+        for b in data.buckets {
+            if b.responses>b.finals {lanes.insert(0)}
+            if b.finals>0 {lanes.insert(1)}
+            if b.users>0 {lanes.insert(2)}
+            if b.compactions>0 {lanes.insert(3)}
+            if b.zeroCaches>0 {lanes.insert(4)}
+            if b.settingsChanges.contains(where:{$0.field=="model"}) {lanes.insert(5)}
+            if b.settingsChanges.contains(where:{$0.field=="effort"}) {lanes.insert(6)}
+            if !b.accountChanges.isEmpty {lanes.insert(7)}
+            if !b.branchChanges.isEmpty {lanes.insert(8)}
+        }
+        return lanes.sorted()
+    }
+    private var eventLegend:some View {
+        let labels=["","最终","输入","压缩","零值","切换模型","切换思考额度","切换账号","切换分支"]
+        let colors:[Color]=[.gray,.blue,.green,.purple,.orange,.yellow,.cyan,.pink,Color(red:0.72,green:0.86,blue:0.4)]
+        return HStack(spacing:10){
+            ForEach(activeLanes.filter{$0>0},id:\.self){i in legend(L(labels[i]),color:colors[i])}
+        }
+    }
     // Bridge only the drawing gap; missing buckets stay missing in accounting
     // and in the pointer/record detail views. Each bridge is a straight line.
     @ChartContentBuilder private func gapBridges(_ points:[TimelinePlotPoint],key:String,color:Color,unit:String="tokens",width:CGFloat=1)->some ChartContent {
@@ -185,20 +206,28 @@ private enum TimelinePlotKind:String {case speed,cache,events}
         .chartOverlay{proxy in TimelineOverlay(proxy:proxy,kind:.cache,data:data,selection:selection)}.frame(height:95)
     }
     private var eventTrack:some View {
-        Chart {
+        let lanes=activeLanes
+        let row:(Int)->Int={lanes.firstIndex(of:$0) ?? 0}
+        return Chart {
             ForEach(data.buckets){b in
-                if b.responses>b.finals {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),0)).foregroundStyle(.white.opacity(0.5)).symbolSize(9)}
-                if b.finals>0 {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),1)).foregroundStyle(.blue).symbolSize(16)}
-                if b.users>0 {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),2)).symbol(.diamond).foregroundStyle(.green).symbolSize(16)}
-                if b.compactions>0 {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),3)).symbol(.square).foregroundStyle(.purple).symbolSize(16)}
-                if b.zeroCaches>0 {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),4)).symbol{Circle().strokeBorder(.orange,lineWidth:1).frame(width:4,height:4)}}
-                if b.settingsChanges.contains(where:{$0.field=="model"}) {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),5)).symbol(.square).foregroundStyle(.yellow).symbolSize(16)}
-                if b.settingsChanges.contains(where:{$0.field=="effort"}) {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),6)).symbol(.diamond).foregroundStyle(.cyan).symbolSize(16)}
+                ForEach(b.branchChanges){change in
+                    PointMark(x:.value(L("记录顺序"),Double(change.position)),y:.value(L("事件"),row(8))).foregroundStyle(Color(red:0.72,green:0.86,blue:0.4)).symbolSize(22)
+                }
+                ForEach(b.accountChanges){change in
+                    PointMark(x:.value(L("记录顺序"),Double(change.position)),y:.value(L("事件"),row(7))).foregroundStyle(.pink).symbolSize(22)
+                }
+                if b.responses>b.finals {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),row(0))).foregroundStyle(.white.opacity(0.5)).symbolSize(9)}
+                if b.finals>0 {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),row(1))).foregroundStyle(.blue).symbolSize(16)}
+                if b.users>0 {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),row(2))).symbol(.diamond).foregroundStyle(.green).symbolSize(16)}
+                if b.compactions>0 {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),row(3))).symbol(.square).foregroundStyle(.purple).symbolSize(16)}
+                if b.zeroCaches>0 {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),row(4))).symbol{Circle().strokeBorder(.orange,lineWidth:1).frame(width:4,height:4)}}
+                if b.settingsChanges.contains(where:{$0.field=="model"}) {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),row(5))).symbol(.square).foregroundStyle(.yellow).symbolSize(16)}
+                if b.settingsChanges.contains(where:{$0.field=="effort"}) {PointMark(x:.value(L("记录顺序"),b.position),y:.value(L("事件"),row(6))).symbol(.diamond).foregroundStyle(.cyan).symbolSize(16)}
             }
-        }.chartXScale(domain:0...data.upperBound).chartYScale(domain:-0.5...6.5)
+        }.chartXScale(domain:0...data.upperBound).chartYScale(domain:-0.5...(Double(max(1,lanes.count))-0.5))
         .chartYAxis{AxisMarks(position:.trailing,values:[0]){_ in AxisValueLabel{Text(" ").frame(width:50,alignment:.leading).accessibilityHidden(true)}}}
         .chartXAxis{AxisMarks(values:.automatic(desiredCount:5)){_ in AxisGridLine(stroke:StrokeStyle(lineWidth:0.5,dash:[3,4])).foregroundStyle(.white.opacity(0.08));AxisValueLabel()}}
-        .chartOverlay{proxy in TimelineOverlay(proxy:proxy,kind:.events,data:data,selection:selection)}.frame(height:108)
+        .chartOverlay{proxy in TimelineOverlay(proxy:proxy,kind:.events,data:data,selection:selection)}.frame(height:28+CGFloat(lanes.count)*10)
     }
 }
 @MainActor private struct TimelineSpeedLabel:View {
@@ -260,6 +289,10 @@ private enum TimelinePlotKind:String {case speed,cache,events}
     @State private var page=0
     @State private var recordsExpanded=false
     private var index:Int{selection.focus(data) ?? data.buckets.count-1}
+    private func quotaText(_ label:String,_ percent:Double?)->String {
+        let value=percent.map{q in q>0 && q<0.001 ? "<0.001%":q.formatted(.number.precision(.fractionLength(0...3)))+"%"} ?? "—"
+        return label+" ≈ "+value
+    }
     private func apiPrice(_ bucket:TimelineBucket)->String {
         let label=bucket.responses==1 ? L("单次 API"):L("平均每次 API")
         guard let usd=bucket.costMeanUSD else{return label+" ≈ —"}
@@ -287,7 +320,25 @@ private enum TimelinePlotKind:String {case speed,cache,events}
             }
             if let time=responseTime(b){Text(time).font(.caption2).foregroundStyle(.secondary).monospacedDigit()}
             HStack(spacing:12){metric(L("区间均速"),label.speed);metric(L("输入均量"),label.input);metric(L("缓存均量"),label.cache);metric(L("输出合计"),label.output)}
-            Text(label.events).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text(label.events).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if b.responses>0 {
+                    VStack(alignment:.trailing,spacing:2){
+                        Text(quotaText("5hr",b.quotaMean))
+                        Text(quotaText("Weekly",b.weeklyMean))
+                    }.font(.caption.weight(.medium)).monospacedDigit().foregroundStyle(.green)
+                }
+            }
+            ForEach(b.accountRanges){range in
+                HStack(spacing:8) {
+                    Text(range.id==range.end ? "#\(range.id)":"#\(range.id)–\(range.end)").foregroundStyle(.secondary)
+                    Text(range.account.name)
+                    if let plan=range.account.plan {
+                        Text(plan+(range.account.estimated ? L("（估）"):"")).foregroundStyle(.mint).fontWeight(.medium)
+                    }
+                }.font(.caption).monospacedDigit()
+            }
             if !label.speedModes.isEmpty{Text(label.speedModes.joined(separator:" · ")).font(.caption).foregroundStyle(.yellow)}
             ForEach(Array(label.settingsChanges.enumerated()),id:\.offset){_,change in Text(change).font(.caption).fixedSize(horizontal:false,vertical:true)}
             if !b.models.isEmpty {Text(label.models).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}

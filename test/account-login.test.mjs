@@ -29,3 +29,20 @@ test('native launch failure and cancellation reject promptly and close the child
     const fixture=path.join(home,'silent.cjs');fs.writeFileSync(fixture,"process.stdin.resume();setInterval(()=>{},1000)");const silent=nativeAccountSession({home,binary:process.execPath,launcherArgs:[fixture],timeout:100});await assert.rejects(silent.read(),/超时/);await silent.close();
   }finally{fs.rmSync(home,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 });
+
+test('a short quota deadline leaves normal account calls and default quota checks intact',async t=>{
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'account-quota-timeout-'));
+  const fixture=path.join(home,'native.cjs');
+  fs.writeFileSync(fixture,`
+    require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+      const {id,method}=JSON.parse(line);
+      if(!id)return;
+      setTimeout(()=>console.log(JSON.stringify({id,result:{account:{type:'chatgpt'},ok:true}})),method==='account/rateLimits/read'?100:0);
+    });
+  `);
+  const session=nativeAccountSession({home,binary:process.execPath,launcherArgs:[fixture],timeout:3000});
+  t.after(async()=>{await session.close();fs.rmSync(home,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
+  await assert.rejects(session.rateLimits(10),/超时/);
+  assert.equal((await session.read()).type,'chatgpt');
+  assert.equal((await session.rateLimits()).ok,true);
+});

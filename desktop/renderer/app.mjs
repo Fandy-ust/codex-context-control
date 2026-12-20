@@ -1,4 +1,5 @@
 import {installReserveControls,reservePanel} from './quota-reserve.mjs';
+import {installAnnualReport} from './annual-report.mjs';
 import {codexBackupsView} from './codex-backups.mjs';
 import {contextReminderSettings} from './context-reminder-settings.mjs';
 import {DEFAULT_REMINDER_CONFIG,normalizeReminderConfig} from '../../src/core/context-reminder-config.mjs';
@@ -257,9 +258,11 @@ function updateTrayAvailability(){
     if(value)updateTrayDraft(chat.id,value,chat.modelMetadata);
   }
 }
-const reserveUI=installReserveControls({root,mode,api,t,notify,read:()=>state?.quotaReserve,update:r=>{if(state)state.quotaReserve=r;},render:()=>render(),visible:()=>!settingsOpen&&view==='chat'});
+const reserveUI=installReserveControls({root,mode,api,t,notify,current:()=>state?.threads.find(chat=>chat.id===selected),read:()=>state?.quotaReserve,update:r=>{if(state)state.quotaReserve=r;},render:()=>render(),visible:()=>!settingsOpen&&view==='chat'});
+const annualUI=mode==='main' ? installAnnualReport({api,e,translate:(key,...args)=>t(key,null,...args)}) : null;
 function render(force=false){
   reserveUI.sync();
+  annualUI?.sync(!!state&&!settingsOpen&&view==='chat');
   if(!force&&reserveUI.editing()&&root.querySelector('.reserve-panel'))return;
   if(!force&&mainScroll.active&&!settingsOpen&&['chat','queue','queue-task'].includes(view)&&root.querySelector('.main')?.dataset.chatId===selected&&root.querySelector('.main')?.dataset.view===view){scrollRenderPending=true;return;}
   cancelChartPointer();
@@ -1092,6 +1095,8 @@ window.__contextSmoke=async({preview=false}={})=>{
     const editedBudget=JSON.stringify(draft);
     inlineDetails=current().policy.revision===savedRevision&&dirty&&root.querySelectorAll('[data-slider="main"]').length===1&&!root.querySelector('[data-action="stats"],[data-action="preflight"],[data-action="clear"]');
     const deadline=Date.now()+5000;while(!document.querySelector('[data-plot]')&&Date.now()<deadline)await new Promise(r=>setTimeout(r,30));
+    const costHeader=root.querySelector('.detail-cost>.row'),costTotal=costHeader?.querySelector('.cost-total');
+    inlineDetails=inlineDetails&&!!costTotal&&Math.abs(costHeader.getBoundingClientRect().right-costTotal.getBoundingClientRect().right)<1;
     charts=document.querySelectorAll('[data-plot]').length===3&&!!timeline?.entries.length;if(charts)geometry=chartGeometryCheck();
     if(charts){
       const changed=timeline.buckets.find(b=>b.settingsChanges.some(change=>change.field==='model'));

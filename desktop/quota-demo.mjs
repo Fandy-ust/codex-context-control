@@ -1,5 +1,6 @@
 import {DAY, HOUR, WEEK} from '../src/core/quota-statistics.mjs';
 import {buildQuotaAnalytics} from '../src/core/quota-analytics.mjs';
+import {annualReport} from '../src/core/annual-report.mjs';
 export function quotaFixture(now = Date.UTC(2026, 9, 18, 12)) {
   const snapshots = [], requests = [], currentReset = now + 3 * DAY - 7.5 * HOUR;
   for (let week = 3; week >= 0; week--) {
@@ -21,8 +22,35 @@ export function quotaFixture(now = Date.UTC(2026, 9, 18, 12)) {
   }
   return {snapshots, requests, progress: {files: 7, pending: 0, unreadable: 0, bytesRead: 0}};
 }
+const demoPlans=new Map();
 export function demoQuotaAnalytics(options = {}) {
   const now=Date.UTC(2026,9,18,12),fixture=quotaFixture(),currentScope='account:demo';
+  if (options.annual) {
+    for(const entry of options.changes?.entries||[])demoPlans.set(entry.id,{[options.changes.year]:entry.lines});
+    for(const [i,r] of fixture.requests.entries()){
+      r.annualAccount=i%3?'work':'personal';
+      // Spread the demo across the dial, including quiet and empty hours.
+      r.at-=Math.round((1-Math.cos(i*2.4))*10)*HOUR;
+      // Exercise both four-row model columns with distinct orderings.
+      r.model=['gpt-6.1-sol','gpt-6-luna','gpt-6.2-sol','gpt-6.3-astra','gpt-6.1-sol','gpt-6.1-sol','gpt-6-luna'][Number(r.thread.slice(-1))];
+      r.input*=150;
+      r.cached*=150;
+      r.usd*=150;
+      r.project=['Context Manager','Research','Design Lab'][Number(r.thread.slice(-1))%3];
+      r.name=['设计启动页','整理会议纪要','检查合并请求','给日历加动效','分析缓存开销','比较两组数据','排查窗口卡顿'][Number(r.thread.slice(-1))];
+    }
+    const report=annualReport(fixture,{now,timeZone:'Asia/Taipei',accountIds:options.accountIds});
+    for(const a of report.accounts){
+      a.label=a.id==='work'?'Work':'Personal';
+      a.plan=a.id==='work'?'pro':'plus';
+      a.plans=demoPlans.get(a.id)||{};
+      a.observations=[{date:'2026-10-01',plan:a.plan,expires:'2026-11-01'}];
+      const kind=a.plan==='pro'?'pro200':'plus',rate=kind==='pro200'?200:20;
+      a.estimates={'2026':{genericPro:kind==='pro200',days:26,lines:[{kind,rate,months:2}],
+        cycles:[{start:'2026-09-01',end:'2026-10-01',kind},{start:'2026-10-01',end:'2026-11-01',kind}]}};
+    }
+    return report;
+  }
   const addCycle=(age,key)=>{
     for(let i=0;i<=18;i++){
       const at=now-age-(18-i)*5*60000;
