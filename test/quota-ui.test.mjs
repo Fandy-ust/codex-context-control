@@ -35,7 +35,7 @@ test('web analytics renders the shared six-chart contract with escaped observati
  assert.ok(!html.includes('<script>unsafe'));assert.ok(!html.includes('NaN'));assert.ok(!html.includes('Infinity'));
  for(const section of report.sections)assert.ok(quotaAnalyticsView({report,analysisMode:'advanced',section:section.id,e:escape,t:s=>s}).includes('data-qa-chart='));
 });
-test('native analytics decodes the shared report and renders without a service or real account',{skip:process.platform!=='darwin',timeout:120000},()=>{
+test('native analytics decodes the shared report and renders without a service or real account',{skip:process.platform!=='darwin',timeout:330000},()=>{
  const repo=fileURLToPath(new URL('../',import.meta.url)),temp=fs.mkdtempSync(path.join(os.tmpdir(),'qa-native-ui-'));
  try {
   const report=demoQuotaAnalytics();fs.writeFileSync(path.join(temp,'report.json'),JSON.stringify(report));
@@ -59,7 +59,7 @@ import AppKit
  }
 }`);
   const sources=fs.readdirSync(path.join(repo,'macos')).filter(n=>n.endsWith('.swift')&&n!=='ContextControl.swift'&&n!=='ContextApplication.swift').map(n=>path.join(repo,'macos',n));
-  const binary=path.join(temp,'preview'),build=spawnSync('xcrun',['swiftc','-parse-as-library',...sources,path.join(temp,'Control.swift'),path.join(temp,'Main.swift'),'-o',binary,'-framework','SwiftUI','-framework','AppKit'],{encoding:'utf8',timeout:90000});assert.equal(build.status,0,build.stderr);
+  const binary=path.join(temp,'preview'),build=spawnSync('xcrun',['swiftc','-j','2','-parse-as-library',...sources,path.join(temp,'Control.swift'),path.join(temp,'Main.swift'),'-o',binary,'-framework','SwiftUI','-framework','AppKit'],{encoding:'utf8',timeout:300000});assert.ifError(build.error);assert.equal(build.status,0,build.stderr);
   const screenshot=process.env.CONTEXT_CONTROL_QUOTA_SCREENSHOT||path.join(temp,'analytics.png');
   const run=spawnSync(binary,[path.join(temp,'report.json'),screenshot],{env:{...process.env,CONTEXT_CONTROL_HOME:temp},encoding:'utf8',timeout:15000});assert.equal(run.status,0,run.stdout+run.stderr);assert.ok(fs.statSync(screenshot).size>5000);assert.ok(fs.statSync(screenshot+'.queue.png').size>5000);
  }finally{fs.rmSync(temp,{recursive:true,force:true});}
