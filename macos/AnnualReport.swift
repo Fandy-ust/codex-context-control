@@ -134,6 +134,16 @@ private struct AnnualAccounts:View {
         dismiss()
         apply(Array(selected),entries)
     }
+    private func observationHistory(_ history:[AnnualAccount.Observation])->some View {
+        DisclosureGroup(L("套餐观察记录")){
+            ForEach(history.indices,id:\.self){k in
+                let o=history[k]
+                let expiry:String=o.expires ?? "—"
+                let line:String=[o.date,o.plan,L("到期日")+" "+expiry].joined(separator:" · ")
+                Text(line).font(.caption)
+            }
+        }
+    }
     private func accountRow(_ a:AnnualAccount,_ i:Int)->some View {
         let total=a.totals.first{$0.year==year}
         let price=(total?.priced ?? 0)>0 ? usd(total?.usd ?? 0) : "—"
@@ -173,18 +183,14 @@ private struct AnnualAccounts:View {
                 DisclosureGroup(L("往年套餐")){
                     ForEach(years,id:\.self){date in
                         let lines=a.plans[date] ?? []
-                        Text(date+" · "+lines.map{$0.kind+" × "+String($0.months)+" · "+usd($0.rate)}.joined(separator:" + "))
+                        let items:[String]=lines.map { plan in
+                            "\(plan.kind) × \(plan.months) · \(usd(plan.rate))"
+                        }
+                        Text(date+" · "+items.joined(separator:" + "))
                     }
                 }
             }
-            if !history.isEmpty {
-                DisclosureGroup(L("套餐观察记录")){
-                    ForEach(history.indices,id:\.self){k in
-                        let o=history[k]
-                        Text(o.date+" · "+o.plan+" · "+L("到期日")+" "+(o.expires ?? "—")).font(.caption)
-                    }
-                }
-            }
+            if !history.isEmpty {observationHistory(history)}
         }.padding(.vertical,6)
     }
 }
