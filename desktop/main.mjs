@@ -21,6 +21,8 @@ import {selectedQuota,quotaRemaining,quotaWindows,quotaStale} from '../src/quota
 import {quotaIconBitmap} from './quota-icon.mjs';
 import {createTrayPopup,trayAnchor} from './tray-popup.mjs';
 import {createTrayController} from './tray-controller.mjs';
+import {restoreActive} from '../src/codex-restore.mjs';
+import {createUpdateProgress} from './update-progress.mjs';
 import {createUpdatePrompt} from './update-prompt.mjs';
 import {demoQuotaAnalytics} from './quota-demo.mjs';
 const here=path.dirname(fileURLToPath(import.meta.url)),repo=path.dirname(here),args=process.argv;
@@ -66,8 +68,14 @@ const updateSettingsFile=path.join(root,'ui-settings.json');
 const autoCheckUpdates=()=>readJSON(updateSettingsFile,{}).autoCheckUpdates!==false;
 function setAutoCheckUpdates(enabled){atomicJSON(updateSettingsFile,{...readJSON(updateSettingsFile,{}),autoCheckUpdates:enabled});}
 const refreshUpdateUI=()=>{main?.webContents.send('refresh');trayWindow?.webContents.send('refresh');};
+const progress=createUpdateProgress({updater:uiUpdater,refresh:refreshUpdateUI});
+function installWithProgress(){
+  if(demo||smoke)throw Error('Preview mode');
+  if(restoreActive(readJSON(path.join(root,'power-protection','codex','restore-job.json'))))throw Error(L('请先完成或取消 Codex 恢复'));
+  return progress.start();
+}
 const updatePrompt=createUpdatePrompt({currentVersion:()=>pkg.version,enabled:autoCheckUpdates,setEnabled:setAutoCheckUpdates,
-  check:()=>uiUpdater.check(true),install:()=>uiUpdater.install(),changed:refreshUpdateUI,
+  check:()=>uiUpdater.check(true),install:installWithProgress,changed:refreshUpdateUI,
   prompt:async update=>{
     if(demo||smoke)return 'skip';
     showMain();
@@ -332,6 +340,7 @@ ipcMain.handle('context-manager',async(event,action,params)=>{
   }
   if(action==='preferences')return {showSpeedSummary:readJSON(updateSettingsFile,{}).showSpeedSummary!==false,selection:languagePreference(),language:resolveLanguage(languagePreference()),english:JSON.parse(fs.readFileSync(path.join(repo,'src/locales/en.json'),'utf8')),version:pkg.version,demo,autoCheckUpdates:autoCheckUpdates(),quotaPool:readJSON(path.join(root,'ui-settings.json'),{}).quotaPool||null,shortcut:shortcutManager.status(),integration:demo?{enabled:false,registered:false,available:false,inactive:true}:windowsIntegrationStatus()};
   if(action==='update-preferences'){if(typeof params.enabled!=='boolean')throw Error('Invalid update preference');setAutoCheckUpdates(params.enabled);refreshUpdateUI();return {enabled:autoCheckUpdates()};}
+  if(action==='install-update')return installWithProgress();
   if(action==='check-update'){const result=await updatePrompt.run();refreshUpdateUI();return result;}
   if(action==='integration-set'){
     if(demo||smoke)throw Error('预览模式不修改 Codex 接入。');
@@ -382,13 +391,14 @@ app.whenReady().then(async()=>{ensureRoot();ready=true;
 trayController.start();updateTray();nativeTheme.on('updated',updateTray);
 if(args.includes('--quit')){app.quit();}else{
   main??=createWindow();trayWindow??=createWindow(true);
+  if(!demo&&!smoke)progress.resume();
   main.on('show',deliverModels);
   main.webContents.on('did-finish-load',deliverModels);
   shortcutManager.start();
   if(!args.includes('--background')&&!smoke){if(main.webContents.isLoading())main.once('ready-to-show',()=>showMain());else showMain();}
   if(!demo)void ensureUiService().catch(error=>console.error(error.message));
   const refresh=async()=>{try{lastState=await api('state');serviceOnline=true;updateTray();void checkModels();}catch{serviceOnline=false;if(lastState){lastState={...lastState,bridgeCount:0,threads:lastState.threads.map(t=>({...t,connected:false,freshUsage:false}))};}updateTray();if(!demo&&Date.now()-lastServiceAttempt>15000){lastServiceAttempt=Date.now();try{await ensureUiService();}catch{}}}publish();if(!quitting&&!main.isDestroyed()&&!trayWindow.isDestroyed())timer=setTimeout(refresh,main.isVisible()||trayWindow.isVisible()?2000:lastState?.bridgeCount?3000:10000);};refresh();
-  if(!demo&&!smoke)main.webContents.once('did-finish-load',()=>{updatePrompt.run(true).then(refreshUpdateUI).catch(error=>console.error('Startup update check:',error.message));});
+  if(!demo&&!smoke)main.webContents.once('did-finish-load',()=>{if(['downloading','installing'].includes(uiUpdater.status().phase))return;updatePrompt.run(true).then(refreshUpdateUI).catch(error=>console.error('Startup update check:',error.message));});
   if(smoke){
     if(process.platform==='win32'){
       const expected=resolveLanguage(languagePreference())==='zh'?'zh-CN':'en-US';

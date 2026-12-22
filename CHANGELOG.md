@@ -1,3 +1,7 @@
+## 0.28.58
+
+- Show a floating update window with live download progress, verification and installation status on Windows and macOS. Pause, resume or cancel downloads.
+
 ## 0.28.54
 
 - Show masked accounts and historical plan tiers by response range in timeline details. Keep switch and fork markers on the chart. Mark generic Pro estimates explicitly.

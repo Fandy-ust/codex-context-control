@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'">
+<title>Context Manager</title>
+<link rel="stylesheet" href="style.css">
+<style>
+html:root,body{background:transparent;overflow:hidden}
+main{margin:6px;padding:14px 20px;height:198px;border:1px solid var(--line);border-radius:var(--radius);background:var(--bg);box-shadow:0 2px 6px #0004;app-region:drag;animation:enter .24s ease-out}
+header{font-weight:550;font-size:12px}
+img{border-radius:7px}
+#hide{app-region:no-drag;width:26px;height:26px;padding:0;border-radius:50%;font-size:18px}
+#hide:hover{background:var(--line)}
+section{margin:16px 0 12px}
+#percent{font-size:17px;font-weight:600;color:#86adff}
+#bar{height:6px;border-radius:9px;background:var(--line);overflow:hidden}
+#value{height:100%;border-radius:inherit;background:linear-gradient(95deg,var(--blue),#88baff);transition:width .32s ease-out}
+.moving #value{width:38%;animation:travel 1.45s ease-in-out infinite alternate}
+#detail{margin-top:9px;font-size:12px;line-height:17px;overflow-wrap:anywhere;app-region:no-drag}
+[data-stage=installed] #value{background:#66ca83}
+[data-stage=error] #detail{color:#efb587;max-height:43px;overflow:auto;user-select:text}
+@keyframes travel{to{transform:translateX(164%)}}
+@keyframes enter{from{opacity:0;transform:translateY(4px)}}
+footer{position:absolute;bottom:20px;right:26px;app-region:no-drag}
+footer[hidden],button[hidden]{display:none}
+[data-stage=paused] #value{background:var(--muted)}
+[data-stage=cancelled] #bar{display:none}
+</style>
+<main class="num">
+  <header class="row"><img src="../../macos/Assets/ContextManager.png" width="24" height="24" alt="">Context Manager<span id="version" class="grow muted"></span><button id="hide" class="flat muted">×</button></header>
+  <section class="row between"><h2 id="title" role="status"></h2><span id="percent"></span></section>
+  <div id="bar" role="progressbar"><div id="value"></div></div>
+  <div id="detail" class="muted"></div>
+  <footer class="row" hidden><button id="cancel" class="flat muted"></button><button id="toggle"></button></footer>
+</main>

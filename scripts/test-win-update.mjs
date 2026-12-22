@@ -18,9 +18,13 @@ const base=`https://github.com/Fandy-ust/codex-context-control/releases/download
 const update={version:pkg.version,filename,size:bytes.length,url:base+filename,checksumURL:base+filename+'.sha256'};
 const fetcher=async url=>new Response(url.endsWith('.sha256')?digest+'  '+filename:bytes);
 try{
-  await applyWindowsUpdate(update,{fetcher,runInstaller:async payload=>{
+  const events=[];
+  await applyWindowsUpdate(update,{fetcher,onProgress:change=>events.push(change),runInstaller:async payload=>{
     const result=spawnSync(process.execPath,[path.join(payload,'resources/app/scripts/install-win.mjs'),'--payload',payload,'--no-auto-start','--no-open','--no-shortcut'],{env:process.env,windowsHide:true,encoding:'utf8',timeout:120000});assert.equal(result.status,0,result.stdout+result.stderr);
   }});
+  assert.deepEqual([...new Set(events.map(e=>e.stage))],['download','verify','extract','install']);
+  assert.equal(events.filter(e=>e.stage==='download').at(-1).downloaded,bytes.length);
+  assert.equal(events.at(-1).phase,'installing');
   const settings=JSON.parse(fs.readFileSync(path.join(home,'settings.json'),'utf8'));assert.ok(fs.existsSync(settings.installedApp));assert.equal(settings.productVersion,pkg.version);assert.equal(fs.readdirSync(home).some(name=>name.startsWith('update-')),false);
   const corrupt=Buffer.from(bytes);corrupt[corrupt.length-1]^=255;
   await assert.rejects(applyWindowsUpdate(update,{fetcher:async url=>new Response(url.endsWith('.sha256')?digest+'  '+filename:corrupt)}),/校验失败/);

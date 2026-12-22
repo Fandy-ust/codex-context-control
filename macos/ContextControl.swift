@@ -112,7 +112,13 @@ struct ContextRemindersState:Decodable,Equatable {let trust:HookTrustState?;let 
     func manages(_ id:String)->Bool{enabled && (allChats==true ? excludedChatIds?.contains(id) != true : enabledChatIds?.contains(id)==true)}
 }
 struct UpdateState:Decodable,Equatable {let currentVersion:String;let available:Bool;let version:String?;let phase:String;let error:String?;let retryAt:Int?
-    func forDesktop(_ version:String)->UpdateState {UpdateState(currentVersion:version,available:available && newerProductVersion(self.version,than:version),version:self.version,phase:phase,error:error,retryAt:retryAt)}
+    let transfer:String?
+    let stage:String?
+    let downloaded:Int?
+    let total:Int?
+    let finishedAt:Double?
+    var active:Bool {["downloading","installing"].contains(phase)}
+    func forDesktop(_ version:String)->UpdateState {UpdateState(currentVersion:version,available:available && newerProductVersion(self.version,than:version),version:self.version,phase:phase,error:error,retryAt:retryAt,transfer:transfer,stage:stage,downloaded:downloaded,total:total,finishedAt:finishedAt)}
 }
 struct QuotaWindow:Decodable,Equatable {let usedPercent:Double;let remainingPercent:Double;let windowDurationMins:Int?;let resetsAt:Int?}
 struct QuotaBucket:Decodable,Equatable,Identifiable {let id:String;let name:String;let primary:QuotaWindow?;let secondary:QuotaWindow?;let hasCredits:Bool?;let unlimitedCredits:Bool?;let creditBalance:String?}
@@ -275,7 +281,42 @@ struct ServiceSettings: Decodable {let node:String}
     @Published var showQuotaAnalytics=false
     @Published var supportsQuotaAnalytics=false
     @Published var appVersion=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
-    @Published var updateState:UpdateState?
+    @Published var updateState:UpdateState? {
+        didSet {
+            guard !preparingUpdate,let state=updateState else{return}
+            if state.active && oldValue?.active != true && !checkingUpdates {updateFailure=nil;showUpdatePanel()}
+            if (state.phase=="installed" || state.phase=="cancelled") && (oldValue?.active==true || Date().timeIntervalSince1970-(state.finishedAt ?? 0)/1000 < 15) {
+                if oldValue==nil && !checkingUpdates {showUpdatePanel()}
+                Task { [weak panel=updatePanel] in
+                    try? await Task.sleep(nanoseconds:3_500_000_000)
+                    panel?.orderOut(nil)
+                }
+            }
+            if state.phase=="error" && oldValue?.active==true {showUpdatePanel()}
+        }
+    }
+    @Published var preparingUpdate=false
+    @Published var updateFailure:String?
+    private var updatePanel:NSPanel?
+    func updateCommand(_ command:String){
+        guard let transfer=updateState?.transfer,updateState?.phase=="downloading" else{return}
+        do {try (transfer+":"+command).write(to:home.appendingPathComponent("updates.json.control"),atomically:true,encoding:.utf8)}
+        catch {notice=error.localizedDescription}
+    }
+    func showUpdatePanel(){
+        let panel=NSPanel(contentRect:NSRect(x:0,y:0,width:360,height:208),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        panel.level = .floating
+        panel.isMovableByWindowBackground=true
+        panel.hidesOnDeactivate=false
+        panel.isOpaque=false
+        panel.backgroundColor = .clear
+        panel.hasShadow=true
+        panel.contentView=NSHostingView(rootView:UpdateProgressCard(model:self){[weak panel] in panel?.orderOut(nil)})
+        panel.center()
+        updatePanel?.orderOut(nil)
+        updatePanel=panel
+        panel.orderFrontRegardless()
+    }
     @Published var checkingUpdates=false
     @Published var quota:QuotaState?
     @Published var quotaRefreshing=false
@@ -400,7 +441,18 @@ struct ServiceSettings: Decodable {let node:String}
         guard !checkingUpdates else{return}
         if install && updateState?.available != true{notice=L("已是最新版本");return}
         checkingUpdates=true;defer{checkingUpdates=false}
-        do{updateState=try JSONDecoder().decode(UpdateState.self,from:await api(install ? ControlAPI.installUpdate:ControlAPI.checkUpdate,body:[:])).forDesktop(appVersion);if let error=updateState?.error{notice=error}else{notice=install ? L("正在下载更新，安装后请重开 Codex"):L(updateState?.available == true ? "发现新版本":"已是最新版本")}}catch{notice=error.localizedDescription}
+        if install {updateFailure=nil;preparingUpdate=true;showUpdatePanel()}
+        do {
+            let result=try JSONDecoder().decode(UpdateState.self,from:await api(install ? ControlAPI.installUpdate:ControlAPI.checkUpdate,body:[:])).forDesktop(appVersion)
+            preparingUpdate=false
+            if install {updateFailure=result.error}
+            updateState=result
+            if install && result.active {await refresh()}
+            notice=result.error ?? (install ? L("正在更新…"):L(result.available ? "发现新版本":"已是最新版本"))
+        } catch {
+            if install {preparingUpdate=false;updateFailure=error.localizedDescription}
+            notice=error.localizedDescription
+        }
     }
     func scanChats() async {
         working=true;defer{working=false}
@@ -1111,5 +1163,54 @@ extension Controller {
             _=modelAlert(L("已刷新 {0} 个 Codex 模型",count),status+unavailable)
             await refresh()
         }catch{_=modelAlert(L("刷新 Codex 模型列表"),error.localizedDescription)}
+    }
+}
+
+@MainActor private struct UpdateProgressCard:View {
+    @ObservedObject var model:Controller
+    let hide:()->Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body:some View {
+        let state=model.updateState
+        let error=model.preparingUpdate ? nil : (model.updateFailure ?? state?.error)
+        let stage=model.preparingUpdate ? "prepare" : (state?.active==true ? (state?.stage ?? (state?.phase=="installing" ? "install":"download")) : state?.phase ?? "prepare")
+        let downloadable=stage=="download" || stage=="paused"
+        let title=["paused":"下载已暂停","cancelled":"更新已取消","download":"正在下载更新","verify":"正在验证更新","install":"正在安装更新","installed":"更新已完成"][stage] ?? "正在准备更新"
+        let bytes=Double(state?.downloaded ?? 0)
+        let total=Double(state?.total ?? 0)
+        let progress=min(1,bytes/max(1,total))
+        VStack(alignment:.leading,spacing:12){
+            HStack {
+                Image(nsImage:NSApplication.shared.applicationIconImage).resizable().frame(width:24,height:24)
+                Text("Context Manager").fontWeight(.medium)
+                if let version=state?.version {Text("v"+version).foregroundStyle(.secondary)}
+                Spacer()
+                Button(action:hide){Image(systemName:"xmark").foregroundStyle(.secondary)}.buttonStyle(.plain)
+                    .help(L(stage=="installed" || error != nil ? "关闭":"隐藏进度，继续后台更新"))
+            }
+            HStack {
+                Text(L(error==nil ? title:"更新失败"))
+                Spacer()
+                if downloadable && total>0 {Text("\(Int(progress*100))%").foregroundStyle(Color.accentColor)}
+            }.font(.headline)
+            if let error {Text(L(error)).foregroundStyle(.orange).lineLimit(2).help(error)}
+            else if downloadable && total>0 {
+                ProgressView(value:progress).animation(reduceMotion ? nil:.easeOut(duration:0.3),value:progress)
+                Text(String(format:"%.1f / %.1f MB",bytes/1048576,total/1048576)).foregroundStyle(.secondary)
+            } else if stage=="installed" {
+                ProgressView(value:1.0).tint(.green)
+                Text(L("更新已安装，请重开 Codex")).foregroundStyle(.secondary)
+            } else if stage != "cancelled" {ProgressView().progressViewStyle(.linear)}
+            if error==nil && state?.transfer != nil && (downloadable || stage=="verify"){
+                HStack {
+                    Spacer()
+                    Button(L("取消更新")){model.updateCommand("cancel")}
+                    if downloadable {
+                        Button(L(stage=="paused" ? "继续":"暂停下载")){model.updateCommand(stage=="paused" ? "resume":"pause")}
+                    }
+                }
+            }
+        }.monospacedDigit().padding(20).frame(width:360,height:208,alignment:.topLeading)
+         .background(.regularMaterial,in:RoundedRectangle(cornerRadius:22))
     }
 }

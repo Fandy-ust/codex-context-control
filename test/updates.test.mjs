@@ -64,7 +64,9 @@ test('automatic checks reuse cache and never launch an installation until explic
 test('downloads require matching byte size, checksum, and exact filename; corrupt data is removed',async()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'ctc-download-')),update=releaseUpdate(release(),'0.16.2'),bytes=Buffer.from('test'),digest=crypto.createHash('sha256').update(bytes).digest('hex');
  try{const fetcher=async url=>url.endsWith('.sha256')?new Response(digest+'  '+update.filename+'\n'):new Response(bytes);
- const target=await downloadVerified(update,home,{fetcher});assert.deepEqual(fs.readFileSync(target),bytes);fs.unlinkSync(target);
+ const events=[];
+ const target=await downloadVerified(update,home,{onProgress:e=>events.push(e),fetcher:url=>url.endsWith('.sha256')?fetcher(url):new Response(new ReadableStream({start(c){c.enqueue(bytes.subarray(0,1));c.enqueue(bytes.subarray(1));c.close();}}))});
+ assert.deepEqual(events,[{stage:'download',downloaded:1},{stage:'download',downloaded:4},{stage:'verify'}]);assert.deepEqual(fs.readFileSync(target),bytes);fs.unlinkSync(target);
  await assert.rejects(downloadVerified(update,home,{fetcher:async url=>url.endsWith('.sha256')?new Response('0'.repeat(64)+'  '+update.filename):new Response(bytes)}),/校验失败/);assert.equal(fs.existsSync(target+'.partial'),false);
  assert.throws(()=>expectedChecksum(digest+'  wrong.dmg',update.filename));
  }finally{fs.rmSync(home,{recursive:true,force:true});}
@@ -121,4 +123,26 @@ test('Windows updates select matching architecture and never offer a Mac-only re
  assert.equal(releaseUpdate(windows,'0.16.2',options).filename,'Context-Manager-0.17.0-windows-x64.zip');
  assert.equal(releaseUpdate(windows,'0.16.2',{platform:'win32',arch:'arm64'}),null);
  const incomplete={...windows,assets:windows.assets.slice(0,1)};assert.throws(()=>releaseUpdate(incomplete,'0.16.2',options));
+});
+
+for(const mode of ['range','restart','cancel'])test('paused update: '+mode,async()=>{
+ const folder=fs.mkdtempSync(path.join(os.tmpdir(),'ctc-pause-')),update=releaseUpdate(release(),'0.16.2');
+ const digest=crypto.createHash('sha256').update('test').digest('hex');
+ let action,requests=0;
+ const fetcher=async(url,{headers})=>{
+  if(url.endsWith('.sha256'))return new Response(digest+'  '+update.filename);
+  if(++requests===1)return new Response('te');
+  assert.equal(headers.Range,'bytes=2-');
+  return mode==='range'?new Response('st',{status:206,headers:{'Content-Range':'bytes 2-3/4'}}):new Response('test');
+ };
+ const onProgress=e=>{
+  if(e.downloaded===2&&!action)action='pause';
+  if(e.stage==='paused')action=mode==='cancel'?'cancel':'resume';
+ };
+ try{
+  const result=downloadVerified(update,folder,{fetcher,onProgress,control:()=>action});
+  if(mode==='cancel'){await assert.rejects(result,{code:'UPDATE_CANCELLED'});assert.deepEqual(fs.readdirSync(folder),[]);}
+  else assert.equal(fs.readFileSync(await result,'utf8'),'test');
+  assert.equal(requests,mode==='cancel'?1:2);
+ }finally{fs.rmSync(folder,{recursive:true,force:true});}
 });

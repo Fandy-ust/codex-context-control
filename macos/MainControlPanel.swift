@@ -190,7 +190,7 @@ struct MainControlPanelView:View {
     private var maintenance:some View {
         VStack(alignment:.leading,spacing:18){
             HStack{Text("Context Manager").font(.headline);Spacer();Text("v"+model.appVersion).foregroundStyle(.secondary)}
-            if model.updateState?.phase=="downloading" || model.updateState?.phase=="installing" {HStack{ProgressView().controlSize(.small);Text(L("正在更新…"))}}
+            if model.updateState?.phase=="downloading" || model.updateState?.phase=="installing" {HStack{ProgressView().controlSize(.small);Button(L("正在更新…")){model.showUpdatePanel()}}}
             else{HStack{
                 if model.updateState?.available==true {Button(L("安装更新 {0}",model.updateState?.version ?? ""),systemImage:"arrow.down.circle"){Task{await model.updateApp(install:true);feedback=model.notice}}.disabled(model.checkingUpdates)}
                 Button(L("检查更新"),systemImage:"arrow.clockwise"){Task{await model.updateApp();feedback=model.notice}}.disabled(model.checkingUpdates)

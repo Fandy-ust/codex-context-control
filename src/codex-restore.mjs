@@ -7,12 +7,13 @@ import {validateProtectedFile,prepareProtectedRestore} from './codex-power-prote
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 const allowed=name=>name==='config.toml'||name==='.codex-global-state.json'||/^state_\d+\.sqlite$/.test(name);
 const activePhases=new Set(['closing','waiting_exit','waiting_quiet','applying','interrupted']);
+export const restoreActive=job=>activePhases.has(job?.phase);
 export class CodexRestore {
  constructor({home,directory,isRunning,reopen,close=async()=>{},prepareClose=async()=>{},now=()=>Date.now(),quietMs=3000}){
   Object.assign(this,{home,directory,isRunning,reopen,close,prepareClose,now,quietMs});this.jobFile=path.join(directory,'restore-job.json');this.job=readProtectedJSON(this.jobFile,null);this.busy=false;
   if(this.job?.phase==='applying'){this.job.phase='interrupted';this.job.message='恢复被中断；退出 Codex 后将回退到恢复前状态';this.save();}
  }
- get active(){return activePhases.has(this.job?.phase);}
+ get active(){return restoreActive(this.job);}
  save(){writeProtectedJSON(this.jobFile,this.job);}
  source(id){if(typeof id!=='string'||!/^(recent|daily):\d+-[a-f0-9]+$/.test(id))throw Error('无效恢复点');const [tier,generation]=id.split(':');return path.join(this.directory,tier,generation);}
  list(){const points=[];for(const tier of ['recent','daily']){const base=path.join(this.directory,tier);let dirs=[];try{dirs=fs.readdirSync(base).filter(n=>/^\d+-[a-f0-9]+$/.test(n));}catch{}
